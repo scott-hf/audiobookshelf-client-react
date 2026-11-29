@@ -3,6 +3,7 @@ package com.hellofriend.shelfdroid.player
 import android.content.Context
 import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
+import com.hellofriend.shelfdroid.data.SessionMetadata
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -116,12 +117,21 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
 
     companion object {
         /** Serializes a [PlaybackSession] into the JSON stored in
-         * [StoredPlaybackState.sessionJson], mirroring the shape `AbsAudioPlayer.kt#load` parses
-         * out of the Capacitor call's `session` object. */
+         * [StoredPlaybackState.sessionJson]. This is the native model's own serialization, not the
+         * JS `session` object: the track fields follow the shape `AbsAudioPlayer.kt#load` parses
+         * out of the Capacitor call's `session`, but the separately-supplied display metadata (the
+         * call's sibling `metadata` argument) is nested here under `"metadata"` so a recovered
+         * session still has a title to show. */
         fun sessionToJson(session: PlaybackSession): String {
             val obj = JSONObject()
             obj.put("id", session.id)
             obj.put("currentTime", session.currentTime)
+            val metadata = JSONObject()
+            metadata.put("title", session.metadata.title)
+            metadata.put("author", session.metadata.author)
+            metadata.put("narrator", session.metadata.narrator)
+            metadata.put("coverUrl", session.metadata.coverUrl)
+            obj.put("metadata", metadata)
             val tracks = JSONArray()
             session.audioTracks.forEach { track ->
                 val t = JSONObject()
@@ -141,7 +151,15 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
                 val t = tracksArray.getJSONObject(i)
                 AudioTrack(index = t.getInt("index"), contentUrl = t.getString("contentUrl"), duration = t.getDouble("duration"))
             }
-            return PlaybackSession(id = obj.getString("id"), currentTime = obj.getDouble("currentTime"), audioTracks = tracks)
+            // State written by an older build has no `metadata`: recover with blank display info.
+            val meta = obj.optJSONObject("metadata")
+            val metadata = if (meta == null) SessionMetadata() else SessionMetadata(
+                title = meta.optString("title", ""),
+                author = meta.optString("author", ""),
+                narrator = meta.optString("narrator", ""),
+                coverUrl = meta.optString("coverUrl", "")
+            )
+            return PlaybackSession(id = obj.getString("id"), currentTime = obj.getDouble("currentTime"), audioTracks = tracks, metadata = metadata)
         }
     }
 }

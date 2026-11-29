@@ -11,9 +11,9 @@ import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
 import type { StartSessionOptions } from '../api/absClient'
-import type { AbsChapter } from '../types/abs'
 import { createOfflineProgressReplayer, createOfflineProgressSync, localOfflineProgressStorage, replayUnsyncedOfflineProgress, resolveOfflineStartTime } from './offlineProgress'
-import { LocalTrack, parseLocalManifest, selectPlaybackSource } from './offlineSource'
+import { LocalManifest, LocalTrack, parseLocalManifest, selectPlaybackSource } from './offlineSource'
+import { offlineNowPlayingMetadata, streamNowPlayingMetadata } from './nowPlayingMetadata'
 import { INITIAL_PLAYER_STATE, PlayerSnapshot, PlayerState } from './playerTypes'
 
 const DEVICE_ID = 'shelfdroid-android'
@@ -386,8 +386,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number, chapters?: AbsChapter[]): Promise<void> {
+  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number, manifest: LocalManifest | null, itemId: string): Promise<void> {
     if (!nativePlayer) return
+    const chapters = manifest?.chapters
     await nativePlayer.load({
       session: {
         id: sessionId,
@@ -399,7 +400,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         ...(chapters && chapters.length > 0 ? { chapters } : {})
       },
       accessToken: client.getAccessToken() ?? '',
-      serverUrl: client.getServerUrl() ?? ''
+      serverUrl: client.getServerUrl() ?? '',
+      // From the manifest, so an offline notification still has a title and cover with no server.
+      metadata: offlineNowPlayingMetadata(manifest, itemId)
     })
   }
 
@@ -460,7 +463,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
           // max(server, local), not "prefer the server": after offline listening the server is
           // stale and preferring it would rewind the user, then overwrite their real progress.
-          await loadOfflineTracks(sessionId, source.tracks, resolveOfflineStartTime(serverCurrentTime, localProgress), manifest?.chapters)
+          await loadOfflineTracks(sessionId, source.tracks, resolveOfflineStartTime(serverCurrentTime, localProgress), manifest, itemId)
           if (generation !== playGenerationRef.current) return await abandon(sync)
 
           // Always populated for offline playback (even with no server session) so a local record
@@ -480,7 +483,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (!accessToken || !serverUrl) throw new Error('Not authenticated')
 
         progressSyncRef.current = sync
-        await nativePlayer.load({ session, accessToken, serverUrl })
+        await nativePlayer.load({ session, accessToken, serverUrl, metadata: streamNowPlayingMetadata(session, itemId) })
         if (generation !== playGenerationRef.current) return await abandon(sync)
 
         // WI-1496 t900 Task 3: only the first track's URL is castable -- multi-track (chaptered)

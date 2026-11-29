@@ -110,4 +110,56 @@ describe('PlayerProvider native path', () => {
     // The surviving attempt keeps exactly one session open for playback.
     expect(stillOpen).toHaveLength(1)
   })
+
+  it('hands the streamed session presentation metadata to the native load, with a server-relative cover', async () => {
+    nativePlugin.load.mockClear()
+    const startSession = vi.fn().mockResolvedValue({
+      id: 's-meta',
+      libraryItemId: 'b1',
+      displayTitle: 'The Title',
+      displayAuthor: 'The Author',
+      mediaMetadata: { narratorName: 'The Narrator' },
+      currentTime: 0,
+      audioTracks: [{ index: 0, contentUrl: '/api/items/b1/file/f1', duration: 3600 }]
+    })
+    const client = {
+      startSession,
+      closeSession: vi.fn().mockResolvedValue(undefined),
+      syncSession: vi.fn().mockResolvedValue(undefined),
+      getAccessToken: () => 'token',
+      getServerUrl: () => 'https://books.test'
+    } as unknown as AbsClient
+    const authValue: AuthContextValue = {
+      state: { status: 'authenticated', serverUrl: 'https://books.test' },
+      client,
+      acquisitionClient: null,
+      login: vi.fn(),
+      logout: vi.fn()
+    }
+
+    function PlayOnce() {
+      const { play } = usePlayer()
+      useEffect(() => {
+        void play('b1')
+      }, [play])
+      return <span data-testid="played">played</span>
+    }
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <PlayerProvider>
+          <PlayOnce />
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await screen.findByTestId('played')
+    await vi.waitFor(() => expect(nativePlugin.load).toHaveBeenCalled())
+
+    expect(nativePlugin.load.mock.calls[0][0].metadata).toEqual({
+      title: 'The Title',
+      author: 'The Author',
+      narrator: 'The Narrator',
+      coverUrl: '/api/items/b1/cover'
+    })
+  })
 })

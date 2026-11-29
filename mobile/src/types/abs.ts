@@ -259,6 +259,17 @@ export interface AbsAudioTrack {
 export interface AbsPlaybackSession {
   id: string
   currentTime: number
+  /** The item this session plays. A real `/api/items/:id/play` response carries it; the minimal
+   * fixtures and an older server may not, so the cover URL falls back to the id the caller asked for. */
+  libraryItemId?: string
+  /** Server-composed presentation strings (title may include a series/subtitle suffix; author joins
+   * multiple authors). All of these are absent from a minimal response, hence optional. */
+  displayTitle?: string
+  displayAuthor?: string
+  /** Server-side filesystem path of the cover, NOT a fetchable URL -- covers are fetched through
+   * `/api/items/:id/cover`. Typed only because the response carries it. */
+  coverPath?: string
+  mediaMetadata?: { title?: string; authorName?: string; narratorName?: string }
   audioTracks: AbsAudioTrack[]
   /** The book's chapters in whole-book seconds. The server's session carries them; an offline load
    * fills them from the download manifest. The native player reads `start`, `end` and `title` to

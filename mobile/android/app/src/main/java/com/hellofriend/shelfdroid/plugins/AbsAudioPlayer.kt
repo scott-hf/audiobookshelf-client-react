@@ -15,6 +15,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
+import com.hellofriend.shelfdroid.data.SessionMetadata
 import com.hellofriend.shelfdroid.player.ChapterNavigator
 import com.hellofriend.shelfdroid.player.PlayerNotificationService
 import com.hellofriend.shelfdroid.player.PlayerSnapshot
@@ -87,10 +88,26 @@ class AbsAudioPlayer : Plugin() {
             audioTracks = tracks,
             // Optional: a streaming session carries the server's chapters, an offline load passes
             // the manifest's. Absent -> per-file fallback for multi-file books (ChapterNavigator).
-            chapters = ChapterNavigator.parseSessionChapters(sessionObj.optJSONArray("chapters"))
+            chapters = ChapterNavigator.parseSessionChapters(sessionObj.optJSONArray("chapters")),
+            // A sibling of `session`, not inside it: the display info is not part of the ABS session.
+            metadata = parseMetadata(call.getObject("metadata"))
         )
 
         onMainThread(call) { svc.load(session, accessToken, serverUrl) }
+    }
+
+    /** The optional `metadata` object of the `load` call. A missing field is blank, which the display
+     * layer already treats as "not provided"; an explicit JSON null is checked for separately
+     * because `optString` would hand back the literal text "null" for it. */
+    private fun parseMetadata(obj: JSObject?): SessionMetadata {
+        if (obj == null) return SessionMetadata()
+        fun field(name: String): String = if (obj.isNull(name)) "" else obj.optString(name, "")
+        return SessionMetadata(
+            title = field("title"),
+            author = field("author"),
+            narrator = field("narrator"),
+            coverUrl = field("coverUrl")
+        )
     }
 
     @PluginMethod

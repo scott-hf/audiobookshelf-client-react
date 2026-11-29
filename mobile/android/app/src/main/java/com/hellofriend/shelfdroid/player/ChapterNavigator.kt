@@ -3,8 +3,9 @@ package com.hellofriend.shelfdroid.player
 import com.hellofriend.shelfdroid.data.SessionChapter
 import org.json.JSONArray
 
-/** A chapter on the whole-book timeline, in milliseconds. */
-data class ChapterSpan(val startMs: Long, val endMs: Long)
+/** A chapter on the whole-book timeline, in milliseconds. [title] is blank for the per-file
+ * fallback spans, which have no name of their own. */
+data class ChapterSpan(val startMs: Long, val endMs: Long, val title: String = "")
 
 /**
  * What "previous track" / "next track" mean natively: a "track" is a CHAPTER, for every book
@@ -32,6 +33,10 @@ class ChapterNavigator(chapters: List<ChapterSpan>) {
         }
         return found
     }
+
+    /** The chapter playing at [positionMs] (same rules as [indexAt]), or null when there are none or
+     * the position is before the first. */
+    fun spanAt(positionMs: Long): ChapterSpan? = chapters.getOrNull(indexAt(positionMs))
 
     /** Where "previous" goes: the start of the current chapter once more than
      * [PREVIOUS_RESTARTS_AFTER_MS] into it, else the previous chapter's start (the first chapter
@@ -64,7 +69,7 @@ class ChapterNavigator(chapters: List<ChapterSpan>) {
         fun resolve(sessionChapters: List<SessionChapter>, timeline: TrackTimeline): ChapterNavigator {
             val own = sessionChapters
                 .filter { it.start.isFinite() && it.end.isFinite() && it.start >= 0 && it.end > it.start }
-                .map { ChapterSpan(Math.round(it.start * 1000), Math.round(it.end * 1000)) }
+                .map { ChapterSpan(Math.round(it.start * 1000), Math.round(it.end * 1000), it.title) }
             if (own.isNotEmpty()) return ChapterNavigator(own)
 
             if (timeline.trackCount < 2) return ChapterNavigator(emptyList())

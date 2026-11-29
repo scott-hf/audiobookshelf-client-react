@@ -55,6 +55,20 @@ describe('createNativeAudioPlayer', () => {
     expect(plugin.calls.load).toEqual([sessionFixture])
   })
 
+  it('passes the presentation metadata through to the plugin untouched', async () => {
+    const plugin = fakeNativePlugin()
+    const player = createNativeAudioPlayer(plugin)
+    const withMetadata: AbsAudioPlayerLoadOptions = {
+      ...sessionFixture,
+      metadata: { title: 'A Title', author: 'An Author', narrator: 'A Narrator', coverUrl: '/api/items/item-1/cover' }
+    }
+
+    await player.load(withMetadata)
+
+    expect(plugin.calls.load).toEqual([withMetadata])
+    expect(plugin.calls.load[0].metadata).toEqual({ title: 'A Title', author: 'An Author', narrator: 'A Narrator', coverUrl: '/api/items/item-1/cover' })
+  })
+
   it('clamps position into 0..duration and maps buffering/ended/error states', async () => {
     const plugin = fakeNativePlugin()
     const player = createNativeAudioPlayer(plugin)

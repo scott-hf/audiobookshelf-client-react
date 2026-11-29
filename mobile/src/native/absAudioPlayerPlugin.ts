@@ -1,5 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { AbsPlaybackSession } from '../types/abs'
+import type { NowPlayingMetadata } from '../player/nowPlayingMetadata'
 import type { NativePlayerState, PlayerSnapshot } from '../player/playerTypes'
 
 /** Options passed to the native plugin's `load` call: the resolved ABS playback session plus
@@ -9,6 +10,10 @@ export interface AbsAudioPlayerLoadOptions {
   session: AbsPlaybackSession
   accessToken: string
   serverUrl: string
+  /** Presentation metadata (title, author, cover) for the media notification and lock screen.
+   * Distinct from `session`, which is the server's playback session: native has no other source
+   * for these. Optional so an older caller still loads, just with a blank notification. */
+  metadata?: NowPlayingMetadata
 }
 
 /**

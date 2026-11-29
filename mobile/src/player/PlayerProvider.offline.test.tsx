@@ -228,6 +228,34 @@ describe('PlayerProvider offline resume', () => {
     ])
   })
 
+  it('hands the manifest presentation metadata and a file:// cover URI to the native player', async () => {
+    manifest.json = JSON.stringify({
+      tracks: [{ trackIndex: 0, path: '/data/b1/1.mp3', duration: 3600 }],
+      title: 'Downloaded Title',
+      author: 'Downloaded Author',
+      narrator: 'Downloaded Narrator',
+      coverPath: '/data/b1/cover.jpg'
+    })
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new Error('offline')) })
+    await act(async () => {
+      await player.play('b1')
+    })
+    expect(nativePlugin.load.mock.calls[0][0].metadata).toEqual({
+      title: 'Downloaded Title',
+      author: 'Downloaded Author',
+      narrator: 'Downloaded Narrator',
+      coverUrl: 'file:///data/b1/cover.jpg'
+    })
+  })
+
+  it('falls back to the server cover URL when the manifest has no cover or text', async () => {
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new Error('offline')) })
+    await act(async () => {
+      await player.play('b1')
+    })
+    expect(nativePlugin.load.mock.calls[0][0].metadata).toEqual({ coverUrl: '/api/items/b1/cover' })
+  })
+
   it('sends no chapters key when the manifest has none', async () => {
     renderPlayer({ startSession: vi.fn().mockRejectedValue(new Error('offline')) })
     await act(async () => {

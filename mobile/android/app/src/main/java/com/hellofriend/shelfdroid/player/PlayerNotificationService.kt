@@ -7,6 +7,7 @@ import android.app.Service
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -38,6 +39,11 @@ import com.google.android.exoplayer2.upstream.DefaultHttpDataSource
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
 import com.hellofriend.shelfdroid.data.PlaybackSession
 import com.hellofriend.shelfdroid.data.SessionChapter
+import com.hellofriend.shelfdroid.data.SessionMetadata
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * Foreground service owning the ExoPlayer instance, MediaSessionCompat, and playback
@@ -102,6 +108,22 @@ class PlayerNotificationService : Service() {
         private set
     private var accessToken: String = ""
     private var serverUrl: String = ""
+
+    /** Title/author/cover of the loaded book, as JS supplied them with `load()`; blank before the
+     * first load. Main thread only, like everything that reads it. */
+    private var sessionMetadata = SessionMetadata()
+
+    /** Cover fetches (and their completion callbacks) run on the main looper so the cache and the
+     * notification/session updates they trigger stay single-threaded; the actual download hops to
+     * IO inside [loadCoverBitmap]. Cancelled in [onDestroy]. */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // The token is read when a fetch runs (not captured), so a reload with a fresh token is used.
+    private val coverCache = CoverArtCache { url -> loadCoverBitmap(applicationContext, url, accessToken) }
+
+    /** What [updateNowPlaying] last pushed; it skips the session/notification update while this
+     * still matches. Reset on load/end so a new session always publishes. */
+    private var lastNowPlayingKey: Pair<NowPlayingInfo, Boolean>? = null
 
     // Read by the Capacitor plugin thread via getState(); written on the main thread.
     @Volatile
@@ -197,10 +219,7 @@ class PlayerNotificationService : Service() {
         stateStore = PlaybackStateStore(this)
 
         mediaSession = MediaSessionCompat(this, tag).apply {
-            val sessionActivityPendingIntent = packageManager?.getLaunchIntentForPackage(packageName)?.let {
-                PendingIntent.getActivity(this@PlayerNotificationService, 0, it, PendingIntent.FLAG_IMMUTABLE)
-            }
-            setSessionActivity(sessionActivityPendingIntent)
+            setSessionActivity(launchActivityPendingIntent())
             setCallback(MediaSessionCallback(this@PlayerNotificationService))
             setMediaButtonReceiver(
                 PendingIntent.getBroadcast(
@@ -221,6 +240,9 @@ class PlayerNotificationService : Service() {
 
         val builder = PlayerNotificationManager.Builder(this, NOTIFICATION_ID, resolvedChannelId)
         builder.setNotificationListener(PlayerNotificationListener(this))
+        // Without an adapter the notification has no title/text/artwork of its own and just reads
+        // "<app> is running"; the session metadata alone does not feed it.
+        builder.setMediaDescriptionAdapter(NotificationDescriptionAdapter())
         playerNotificationManager = builder.build()
         playerNotificationManager.setMediaSessionToken(mediaSession.sessionToken)
         playerNotificationManager.setUsePlayPauseActions(true)
@@ -247,7 +269,11 @@ class PlayerNotificationService : Service() {
      * call `load()` again) once it observes this recoverable state via `getState()`. */
     private fun restoreRecoveryState() {
         val stored = stateStore.load() ?: return
-        currentSession = PlaybackStateStore.sessionFromJson(stored.sessionJson)
+        val recovered = PlaybackStateStore.sessionFromJson(stored.sessionJson)
+        currentSession = recovered
+        // So the recoverable notification has a title; no cover is fetched here, as there is no
+        // access token yet (JS re-supplies everything with the next load()).
+        sessionMetadata = recovered.metadata
         lastSnapshot = PlayerSnapshot(PlayerStatus.PAUSED, stored.positionMs, lastSnapshot.durationMs, stored.rate)
     }
 
@@ -302,6 +328,11 @@ class PlayerNotificationService : Service() {
         this.currentSession = session
         this.accessToken = accessToken
         this.serverUrl = serverUrl
+        sessionMetadata = session.metadata
+        // A reload of the same cover must retry: a fetch that failed without a token (cold-start
+        // recovery) would otherwise be remembered as failed for this url.
+        coverCache.clear()
+        lastNowPlayingKey = null
 
         // WI-1496 t800 Task 5: `DefaultDataSource.Factory` wraps the HTTP factory but delegates to
         // `FileDataSource`/`ContentDataSource`/`AssetDataSource` internally for `file://`/
@@ -353,7 +384,84 @@ class PlayerNotificationService : Service() {
         val (startWindow, startOffsetMs) = timeline.locate((session.currentTime * 1000).toLong())
         player.seekTo(startWindow, startOffsetMs)
         player.prepare()
+
+        // After the chapters/timeline above are in place, so the first metadata already names the
+        // chapter the session resumes in rather than waiting for the first player event.
+        updateNowPlaying()
     }
+
+    /** Whole-book position right now, or the last snapshot's before [initializePlayer] has run.
+     * Main thread only (reads the player through [currentChapters]). */
+    private fun nowPlaying(): NowPlayingInfo {
+        val positionMs = if (::player.isInitialized) globalPositionMs() else lastSnapshot.currentTimeMs
+        return NowPlaying.describe(sessionMetadata, currentChapters(), positionMs, lastSnapshot.durationMs)
+    }
+
+    /** The absolute cover url for [info], or null when there is none worth fetching: no cover, a
+     * server-relative path with no server to prefix, or an http(s) cover with no token to
+     * authenticate it with. */
+    private fun coverUrlFor(info: NowPlayingInfo): String? {
+        val raw = info.coverUrl ?: return null
+        val resolved = resolveAgainstServer(raw)
+        if (LOCAL_URI_SCHEMES.none { resolved.startsWith(it) }) return null
+        if (resolved.startsWith("http") && accessToken.isBlank()) return null
+        return resolved
+    }
+
+    /** Starts the cover fetch for [url] (a no-op while it is cached, loading or failed) and
+     * re-publishes the metadata once it lands so ART arrives; [onBitmap] additionally hands the
+     * bitmap to a notification [PlayerNotificationManager.BitmapCallback] waiting on it. */
+    private fun requestCover(url: String, onBitmap: ((Bitmap) -> Unit)? = null) {
+        coverCache.request(serviceScope, url) {
+            coverCache.cached(url)?.let { bitmap -> onBitmap?.invoke(bitmap) }
+            updateNowPlaying()
+        }
+    }
+
+    /** Publishes the title/chapter/cover to the media session (lock screen, Bluetooth, Auto) and
+     * refreshes the notification text. Called from every snapshot INCLUDING ticks: crossing a chapter
+     * boundary while playing raises no ExoPlayer event, so the ticker is the only thing that
+     * notices -- the dedupe key keeps that to one comparison per tick. */
+    private fun updateNowPlaying() {
+        if (!::mediaSession.isInitialized || currentSession == null) return
+        val info = nowPlaying()
+        val coverUrl = coverUrlFor(info)
+        val artwork = coverUrl?.let { coverCache.cached(it) }
+        val key = info to (artwork != null)
+        if (key == lastNowPlayingKey) return
+        lastNowPlayingKey = key
+
+        mediaSession.setMetadata(mediaMetadataFrom(info, artwork))
+        if (::playerNotificationManager.isInitialized) playerNotificationManager.invalidate()
+        if (coverUrl != null && artwork == null) requestCover(coverUrl)
+    }
+
+    /** What the notification shows, from [nowPlaying]. Called by the notification manager on its own
+     * schedule (any player event, or [PlayerNotificationManager.invalidate]), always on the main
+     * thread. */
+    private inner class NotificationDescriptionAdapter : PlayerNotificationManager.MediaDescriptionAdapter {
+        override fun getCurrentContentTitle(player: Player): CharSequence = nowPlaying().contentTitle
+
+        override fun createCurrentContentIntent(player: Player): PendingIntent? = launchActivityPendingIntent()
+
+        override fun getCurrentContentText(player: Player): CharSequence = nowPlaying().contentText
+
+        override fun getCurrentSubText(player: Player): CharSequence? = nowPlaying().subText
+
+        override fun getCurrentLargeIcon(player: Player, callback: PlayerNotificationManager.BitmapCallback): Bitmap? {
+            val url = coverUrlFor(nowPlaying()) ?: return null
+            coverCache.cached(url)?.let { return it }
+            requestCover(url) { bitmap -> callback.onBitmap(bitmap) }
+            return null
+        }
+    }
+
+    /** Opens the app; the media session's activity and the notification's content intent both use
+     * this, so tapping either lands in the same place. Null when the package has no launch intent. */
+    private fun launchActivityPendingIntent(): PendingIntent? =
+        packageManager?.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE)
+        }
 
     /** The current session's [TrackTimeline], with any unknown (0) track duration filled from the
      * duration ExoPlayer has learned for that window so far. Main thread only (reads the player). */
@@ -382,8 +490,12 @@ class PlayerNotificationService : Service() {
      * (`offlineSource.ts`'s `toLocalUri` output) -- pass through untouched, exactly like the
      * pre-existing `http(s)://` case, rather than mistaking them for a server-relative path and
      * mangling them with `$serverUrl$contentUrl`. */
-    private fun resolveTrackUrl(contentUrl: String): String =
-        if (LOCAL_URI_SCHEMES.any { contentUrl.startsWith(it) }) contentUrl else "$serverUrl$contentUrl"
+    private fun resolveTrackUrl(contentUrl: String): String = resolveAgainstServer(contentUrl)
+
+    /** Shared by track and cover urls: complete URIs pass through, a server-relative path gets the
+     * server prefixed. */
+    private fun resolveAgainstServer(url: String): String =
+        if (LOCAL_URI_SCHEMES.any { url.startsWith(it) }) url else "$serverUrl$url"
 
     /** Sets intent to play, first recovering a player that cannot make progress on its own:
      * `STATE_ENDED` restarts from the beginning, and `STATE_IDLE` with media still set (a prior
@@ -505,6 +617,9 @@ class PlayerNotificationService : Service() {
         trackTimeline = TrackTimeline(emptyList())
         sessionChapters = emptyList()
         currentSession = null
+        sessionMetadata = SessionMetadata()
+        coverCache.clear()
+        lastNowPlayingKey = null
         lastSnapshot = PlayerSnapshot(PlayerStatus.IDLE, 0, 0, lastSnapshot.rate)
     }
 
@@ -559,11 +674,13 @@ class PlayerNotificationService : Service() {
                 lastTickPersistAt = now
                 persistRecoveryState(result.snapshot)
             }
+            updateNowPlaying()
             return
         }
         updateMediaSessionPlaybackState(result.snapshot)
         persistRecoveryState(result.snapshot)
         notifyWidgets(result.snapshot)
+        updateNowPlaying()
         if (result.stopForeground) {
             stopForeground(true)
         }
@@ -655,6 +772,7 @@ class PlayerNotificationService : Service() {
         stopTicker()
         sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
+        serviceScope.cancel()
         if (::player.isInitialized) player.release()
         if (::mediaSession.isInitialized) mediaSession.release()
         super.onDestroy()

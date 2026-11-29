@@ -7,6 +7,7 @@
 // mobile/src/api/absClient.ts and mobile/src/api/acquisitionClient.ts call.
 import http from 'node:http'
 import { pipeline } from 'node:stream'
+import zlib from 'node:zlib'
 import { createSyntheticWav, parseRange } from './syntheticWav.mjs'
 
 const PORT = Number(process.env.FAKE_ABS_PORT || 4545)
@@ -131,6 +132,56 @@ const fixtureItems = [
 ]
 const itemsById = new Map([[ITEM_ID, libraryItem], ...fixtureItems.map((item) => [item.id, item])])
 
+// --- Cover art ------------------------------------------------------------------------------
+// A real, decodable PNG built in code so no binary asset is committed and no dependency is added.
+// Solid colour per book: a screenshot of the notification then proves WHICH cover loaded.
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+
+function crc32(buffer) {
+  let c = 0xffffffff
+  for (const byte of buffer) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type, data) {
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+  return Buffer.concat([length, body, crc])
+}
+
+/** A `size` x `size` 8-bit RGB PNG filled with one colour. */
+function createSolidPng([red, green, blue], size = 128) {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(size, 0)
+  header.writeUInt32BE(size, 4)
+  header[8] = 8 // bit depth
+  header[9] = 2 // colour type: truecolour RGB
+  const row = Buffer.alloc(1 + size * 3) // leading 0 = filter type "none"
+  for (let x = 0; x < size; x++) row.set([red, green, blue], 1 + x * 3)
+  const pixels = Buffer.concat(Array.from({ length: size }, () => row))
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlib.deflateSync(pixels)),
+    pngChunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+/** `<itemId>` -> cover PNG. Orange, blue and green are far apart on screen. */
+const covers = new Map([
+  [CHAPTERED_ID, createSolidPng([230, 120, 20])],
+  [MULTIFILE_ID, createSolidPng([30, 100, 220])],
+  [ITEM_ID, createSolidPng([40, 170, 80])]
+])
+
 /** A list result never carries chapters/tracks (the app asks for the minified list). */
 function minified(item) {
   const { chapters, tracks, ...media } = item.media
@@ -221,14 +272,31 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && itemMatch && itemsById.has(itemMatch[1])) {
     return send(res, 200, itemsById.get(itemMatch[1]))
   }
+  // After the bearer check on purpose (unlike the audio route above): native fetches the cover with
+  // an `Authorization: Bearer` header, and this must exercise that path rather than a query token.
+  const coverMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/cover$/)
+  if ((req.method === 'GET' || req.method === 'HEAD') && coverMatch) {
+    const cover = covers.get(decodeURIComponent(coverMatch[1]))
+    if (!cover) return send(res, 404, { message: 'No such cover' })
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': cover.length })
+    return res.end(req.method === 'HEAD' ? undefined : cover)
+  }
   const playMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/play$/)
   if (req.method === 'POST' && playMatch && itemsById.has(playMatch[1])) {
     const item = itemsById.get(playMatch[1])
+    // What a real server's play response carries for the media notification; `coverPath` is the
+    // server-side file path, not a fetchable URL (the cover is served at /api/items/:id/cover).
+    const presentation = {
+      libraryItemId: item.id,
+      displayTitle: item.media.metadata.title,
+      displayAuthor: item.media.metadata.authorName,
+      coverPath: `/metadata/items/${item.id}/cover.png`
+    }
     if (item.id === ITEM_ID) {
-      return send(res, 200, { id: 'session1', currentTime: 0, audioTracks: [{ index: 0, contentUrl: `/api/items/${ITEM_ID}/file/f1`, duration: 3600 }] })
+      return send(res, 200, { id: 'session1', ...presentation, currentTime: 0, audioTracks: [{ index: 0, contentUrl: `/api/items/${ITEM_ID}/file/f1`, duration: 3600 }] })
     }
     const audioTracks = item.media.tracks.map(({ index, startOffset, duration, contentUrl, mimeType }) => ({ index, startOffset, duration, contentUrl, mimeType }))
-    return send(res, 200, { id: `session-${item.id}`, libraryItemId: item.id, currentTime: 0, duration: item.media.duration, audioTracks, chapters: item.media.chapters })
+    return send(res, 200, { id: `session-${item.id}`, ...presentation, currentTime: 0, duration: item.media.duration, audioTracks, chapters: item.media.chapters })
   }
   if (req.method === 'POST' && /^\/api\/session\/[^/]+\/(sync|close)$/.test(url.pathname)) return send(res, 200, {})
 

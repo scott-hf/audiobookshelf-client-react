@@ -124,6 +124,44 @@ class ChapterNavigatorTest {
     }
 
     @Test
+    fun resolveCarriesTheSessionChapterTitlesIntoTheSpans() {
+        assertEquals(ChapterSpan(0L, 100_000L, "One"), nav.spanAt(0L))
+        assertEquals("Two", nav.spanAt(150_000L)?.title)
+        assertEquals(ChapterSpan(200_000L, 300_000L, "Three"), nav.spanAt(250_000L))
+    }
+
+    @Test
+    fun spanAtUsesTheSameLookupAsIndexAt() {
+        // Inside the start tolerance, just before chapter two, counts as chapter two.
+        assertEquals("Two", nav.spanAt(99_999L)?.title)
+        assertEquals("One", nav.spanAt(99_000L)?.title)
+        val late = ChapterNavigator.resolve(listOf(SessionChapter(30.0, 90.0, "Late")), single)
+        assertNull(late.spanAt(0L))
+        assertNull(ChapterNavigator.resolve(emptyList(), single).spanAt(5_000L))
+    }
+
+    @Test
+    fun theUnsortedChapterTitlesStayWithTheirTimes() {
+        val shuffled = ChapterNavigator.resolve(listOf(chapters[2], chapters[0], chapters[1]), single)
+        assertEquals("One", shuffled.spanAt(0L)?.title)
+        assertEquals("Three", shuffled.spanAt(250_000L)?.title)
+    }
+
+    @Test
+    fun theUntitledSpanFromASessionChapterIsBlank() {
+        val book = ChapterNavigator.resolve(listOf(SessionChapter(0.0, 60.0), SessionChapter(60.0, 120.0)), single)
+        assertEquals("", book.spanAt(0L)?.title)
+    }
+
+    @Test
+    fun thePerFileFallbackSpansHaveNoTitles() {
+        val perFile = ChapterNavigator.resolve(emptyList(), threeFiles)
+        assertEquals(ChapterSpan(0L, 10_000L, ""), perFile.spanAt(5_000L))
+        assertEquals("", perFile.spanAt(15_000L)?.title)
+        assertEquals("", perFile.spanAt(45_000L)?.title)
+    }
+
+    @Test
     fun parseSessionChaptersReadsTheJsonArrayAndSkipsBadEntries() {
         val array = JSONArray(
             """[{"id":0,"start":0,"end":60.5,"title":"One"},{"start":60.5,"end":120},{"title":"no times"},"junk",{"start":"x","end":1}]"""
