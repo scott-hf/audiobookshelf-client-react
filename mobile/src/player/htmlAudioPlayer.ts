@@ -1,10 +1,20 @@
 import type { AbsClient } from '../api/absClient'
 import { AudioLike, INITIAL_PLAYER_STATE, PlayerState } from './playerTypes'
+import { createTrackTimeline, type TrackTimeline } from './trackTimeline'
 
 const SYNC_INTERVAL_MS = 15_000
 const DEVICE_ID = 'shelfdroid-android'
 
 export type PlayerListener = (state: PlayerState) => void
+
+/** The fields of a session audio track this player needs. */
+interface PlayerTrack {
+  index: number
+  contentUrl: string
+  duration: number
+}
+
+const EMPTY_TIMELINE = createTrackTimeline([])
 
 export interface HtmlAudioPlayerDeps {
   api: AbsClient
@@ -23,6 +33,17 @@ export class HtmlAudioPlayer {
 
   private audio: AudioLike | null = null
   private sessionId: string | null = null
+  /**
+   * The book's audio files in track order, and the map between whole-book time and a position
+   * inside one of them. One `<audio>` element plays them in turn (its `src` is swapped on a
+   * rollover or a seek across a file boundary), so everything this class reports outward --
+   * `duration`, `currentTime`, every progress sync -- is whole-book time, exactly as the native
+   * Android player reports it. Before this, only `audioTracks[0]` was ever loaded, so a
+   * three-file book stopped (and reported a duration) at the end of its first file.
+   */
+  private tracks: PlayerTrack[] = []
+  private timeline: TrackTimeline = EMPTY_TIMELINE
+  private trackIndex = 0
   private syncTimer: ReturnType<typeof setInterval> | null = null
   private lastSyncedAt = 0
   private readonly listeners = new Set<PlayerListener>()
@@ -83,16 +104,28 @@ export class HtmlAudioPlayer {
         return
       }
 
-      const track = session.audioTracks[0]
-      if (!track) throw new Error('Session has no audio tracks')
+      // Sorted by `index`, not taken in array order: the server's order is not guaranteed and the
+      // whole-book timeline is only correct in file order (the fixture books number tracks from 1).
+      const tracks: PlayerTrack[] = [...session.audioTracks]
+        .sort((a, b) => a.index - b.index)
+        .map((track) => ({ index: track.index, contentUrl: track.contentUrl, duration: track.duration }))
+      if (tracks.length === 0) throw new Error('Session has no audio tracks')
+
+      const timeline = createTrackTimeline(tracks.map((track) => track.duration))
+      // `session.currentTime` is whole-book time, so resuming can land in any file, not just the first.
+      const start = timeline.locate(session.currentTime)
 
       const audio = this.createAudio()
-      audio.src = this.api.authorizedStreamUrl(track.contentUrl)
-      audio.currentTime = session.currentTime
+      audio.onended = () => this.handleTrackEnded(audio)
+      audio.src = this.api.authorizedStreamUrl(tracks[start.index].contentUrl)
+      audio.currentTime = start.offset
 
       this.audio = audio
       this.sessionId = session.id
-      this.lastSyncedAt = session.currentTime
+      this.tracks = tracks
+      this.timeline = timeline
+      this.trackIndex = start.index
+      this.lastSyncedAt = timeline.toGlobal(start.index, start.offset)
 
       await audio.play()
 
@@ -100,15 +133,19 @@ export class HtmlAudioPlayer {
       // the session unless a newer play()/close() already took ownership of our fields.
       if (generation !== this.playGeneration) {
         audio.pause()
+        audio.onended = null
         if (this.audio === audio) {
           this.audio = null
           this.sessionId = null
+          this.tracks = []
+          this.timeline = EMPTY_TIMELINE
+          this.trackIndex = 0
         }
-        await this.api.closeSession(session.id, { currentTime: audio.currentTime, timeListened: 0 })
+        await this.api.closeSession(session.id, { currentTime: timeline.toGlobal(start.index, audio.currentTime), timeListened: 0 })
         return
       }
 
-      this.setState({ status: 'playing', playWhenReady: true, duration: track.duration, currentTime: audio.currentTime })
+      this.setState({ status: 'playing', playWhenReady: true, duration: timeline.totalDuration, currentTime: this.wholeBookTime() })
       this.startSyncTimer()
     } catch (error) {
       // A superseded attempt must not clobber the newer attempt's state or surface its failure.
@@ -122,7 +159,7 @@ export class HtmlAudioPlayer {
     if (!this.audio) return
     this.audio.pause()
     this.stopSyncTimer()
-    this.setState({ status: 'paused', playWhenReady: false, currentTime: this.audio.currentTime })
+    this.setState({ status: 'paused', playWhenReady: false, currentTime: this.wholeBookTime() })
     this.syncNow()
   }
 
@@ -133,10 +170,67 @@ export class HtmlAudioPlayer {
     this.startSyncTimer()
   }
 
+  /** `time` is whole-book seconds; the right file is loaded when it is not the one playing. */
   seek(time: number): void {
-    if (!this.audio) return
-    this.audio.currentTime = time
-    this.setState({ currentTime: time })
+    const audio = this.audio
+    if (!audio) return
+    const target = this.timeline.locate(time)
+    const track = this.tracks[target.index]
+
+    if (track && target.index !== this.trackIndex) {
+      this.trackIndex = target.index
+      audio.src = this.api.authorizedStreamUrl(track.contentUrl)
+      // Swapping `src` resets the element to paused; keep going if the user was playing.
+      if (this.state.playWhenReady) void this.resumeAfterSrcChange(audio)
+    }
+    audio.currentTime = target.offset
+
+    const patch: Partial<PlayerState> = { currentTime: this.timeline.toGlobal(target.index, target.offset) }
+    // Seeking back out of the finished state makes the book playable again rather than leaving
+    // the UI stuck on "ended" at a position that is no longer the end.
+    if (this.state.status === 'ended') patch.status = 'paused'
+    this.setState(patch)
+  }
+
+  /** Whole-book position of the element's per-file `currentTime`. */
+  private wholeBookTime(): number {
+    if (!this.audio) return this.state.currentTime
+    return this.timeline.toGlobal(this.trackIndex, this.audio.currentTime)
+  }
+
+  /**
+   * End of one audio file. For a multi-file book that is a rollover into the next file, not the end
+   * of the book: `ended` is reported only after the LAST file, matching the native player, which
+   * plays the whole book as one ExoPlayer playlist.
+   */
+  private handleTrackEnded(audio: AudioLike): void {
+    if (this.audio !== audio) return
+
+    const next = this.trackIndex + 1
+    const nextTrack = this.tracks[next]
+    if (nextTrack) {
+      this.trackIndex = next
+      audio.src = this.api.authorizedStreamUrl(nextTrack.contentUrl)
+      audio.currentTime = 0
+      this.setState({ currentTime: this.timeline.start(next) })
+      if (this.state.playWhenReady) void this.resumeAfterSrcChange(audio)
+      return
+    }
+
+    this.stopSyncTimer()
+    this.setState({ status: 'ended', playWhenReady: false, currentTime: this.timeline.totalDuration })
+    // The end of the book, not the element's position in the last file -- the server must record
+    // the whole book as listened.
+    this.syncProgress(this.timeline.totalDuration)
+  }
+
+  private async resumeAfterSrcChange(audio: AudioLike): Promise<void> {
+    try {
+      await audio.play()
+    } catch (error) {
+      if (this.audio !== audio) return
+      this.setState({ status: 'error', playWhenReady: false, error: error instanceof Error ? error.message : 'Playback failed' })
+    }
   }
 
   private startSyncTimer(): void {
@@ -153,10 +247,16 @@ export class HtmlAudioPlayer {
 
   private syncNow(): void {
     if (!this.audio || !this.sessionId) return
-    const currentTime = this.audio.currentTime
+    const currentTime = this.wholeBookTime()
+    this.setState({ currentTime })
+    this.syncProgress(currentTime)
+  }
+
+  /** Reports `currentTime` (whole-book seconds) and the time listened since the last report. */
+  private syncProgress(currentTime: number): void {
+    if (!this.sessionId) return
     const timeListened = Math.max(0, currentTime - this.lastSyncedAt)
     this.lastSyncedAt = currentTime
-    this.setState({ currentTime })
     if (timeListened > 0) {
       void this.api.syncSession(this.sessionId, { currentTime, timeListened })
     }
@@ -178,11 +278,16 @@ export class HtmlAudioPlayer {
     this.stopSyncTimer()
     const audio = this.audio
     const sessionId = this.sessionId
+    const currentTime = this.wholeBookTime()
     this.audio = null
     this.sessionId = null
+    this.tracks = []
+    this.timeline = EMPTY_TIMELINE
+    this.trackIndex = 0
+
+    if (audio) audio.onended = null
 
     if (audio && sessionId) {
-      const currentTime = audio.currentTime
       const timeListened = Math.max(0, currentTime - this.lastSyncedAt)
       audio.pause()
       await this.api.closeSession(sessionId, { currentTime, timeListened })

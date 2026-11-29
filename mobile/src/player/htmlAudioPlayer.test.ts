@@ -4,11 +4,32 @@ import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import type { AudioLike } from './playerTypes'
 
 class FakeAudio implements AudioLike {
-  src = ''
   currentTime = 0
   duration = 0
   paused = true
+  onended: (() => void) | null = null
+  /** Every `src` this element was given, in order -- the rollover tests read it. */
+  readonly loaded: string[] = []
+  private source = ''
   private ticker: ReturnType<typeof setInterval> | null = null
+
+  /** Like a real media element: a new source rewinds to 0 and leaves the element paused. */
+  get src(): string {
+    return this.source
+  }
+
+  set src(value: string) {
+    this.source = value
+    this.loaded.push(value)
+    this.pause()
+    this.currentTime = 0
+  }
+
+  /** What a real element does when the loaded file runs out. */
+  endFile(): void {
+    this.pause()
+    this.onended?.()
+  }
 
   play(): Promise<void> {
     this.paused = false
@@ -203,5 +224,151 @@ describe('HtmlAudioPlayer', () => {
     expect(audio.src).toBe('https://books.test/api/items/b1/file/f1?token=t')
     expect(audio.currentTime).toBe(42)
     expect(player.getState().duration).toBe(3600)
+  })
+
+  /** Three files of 240 / 180 / 330 s = a 750 s book, matching the `abs_e2e_multifile` fixture.
+   * Tracks are numbered from 1 and handed over out of order, because the server's array order is
+   * not guaranteed and only file order makes the timeline correct. */
+  describe('multi-file book', () => {
+    const multifile = (currentTime = 0) => ({
+      id: 's1',
+      currentTime,
+      audioTracks: [
+        { index: 2, contentUrl: '/api/items/b1/file/t2', duration: 180 },
+        { index: 1, contentUrl: '/api/items/b1/file/t1', duration: 240 },
+        { index: 3, contentUrl: '/api/items/b1/file/t3', duration: 330 }
+      ]
+    })
+
+    const url = (n: number) => `https://books.test/api/items/b1/file/t${n}?token=t`
+
+    async function playMultifile(currentTime = 0) {
+      ;(api.startSession as ReturnType<typeof vi.fn>).mockResolvedValue(multifile(currentTime))
+      const player = new HtmlAudioPlayer({ api, createAudio: () => audio })
+      await player.play('b1')
+      return player
+    }
+
+    it('reports the whole book as the duration, not the first file', async () => {
+      const player = await playMultifile()
+
+      expect(player.getState().duration).toBe(750)
+      expect(audio.src).toBe(url(1))
+    })
+
+    it('resumes a whole-book position inside a later file', async () => {
+      const player = await playMultifile(500)
+
+      // 500 s is 80 s into the third file (which starts at 420).
+      expect(audio.src).toBe(url(3))
+      expect(audio.currentTime).toBe(80)
+      expect(player.getState().currentTime).toBe(500)
+    })
+
+    it('seek() picks the right file and offset, on a boundary and past the end', async () => {
+      const player = await playMultifile()
+
+      player.seek(300)
+      expect(audio.src).toBe(url(2))
+      expect(audio.currentTime).toBe(60)
+      expect(player.getState().currentTime).toBe(300)
+
+      // Exactly on a boundary belongs to the later file, at its very start.
+      player.seek(420)
+      expect(audio.src).toBe(url(3))
+      expect(audio.currentTime).toBe(0)
+      expect(player.getState().currentTime).toBe(420)
+
+      // Still inside the third file: no reload, just a move within it.
+      const loadsBefore = audio.loaded.length
+      player.seek(500)
+      expect(audio.loaded).toHaveLength(loadsBefore)
+      expect(audio.currentTime).toBe(80)
+
+      // Past the end clamps to the end of the last file.
+      player.seek(9999)
+      expect(audio.src).toBe(url(3))
+      expect(audio.currentTime).toBe(330)
+      expect(player.getState().currentTime).toBe(750)
+
+      // And back into the first file.
+      player.seek(10)
+      expect(audio.src).toBe(url(1))
+      expect(audio.currentTime).toBe(10)
+    })
+
+    it('keeps playing across a seek into another file', async () => {
+      const player = await playMultifile()
+
+      player.seek(300)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(audio.paused).toBe(false)
+      expect(player.getState().status).toBe('playing')
+    })
+
+    it('rolls over into the next file instead of ending mid-book', async () => {
+      const player = await playMultifile()
+
+      audio.endFile()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(audio.src).toBe(url(2))
+      expect(audio.paused).toBe(false)
+      expect(player.getState().status).toBe('playing')
+      expect(player.getState().currentTime).toBe(240)
+
+      audio.endFile()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(audio.src).toBe(url(3))
+      expect(player.getState().status).toBe('playing')
+      expect(player.getState().currentTime).toBe(420)
+    })
+
+    it('reports ended only after the last file', async () => {
+      const player = await playMultifile()
+
+      audio.endFile()
+      audio.endFile()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().status).toBe('playing')
+
+      audio.endFile()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(player.getState().status).toBe('ended')
+      expect(player.getState().playWhenReady).toBe(false)
+      expect(player.getState().currentTime).toBe(750)
+    })
+
+    it('syncs whole-book time while playing a later file', async () => {
+      const player = await playMultifile()
+
+      player.seek(420)
+      await vi.advanceTimersByTimeAsync(0)
+      audio.currentTime = 15
+
+      player.pause() // syncs immediately
+
+      // 15 s into the third file is 435 s of the book, not 15 s.
+      expect(api.syncSession).toHaveBeenCalledWith('s1', expect.objectContaining({ currentTime: 435 }))
+
+      await player.close()
+      expect(api.closeSession).toHaveBeenCalledWith('s1', expect.objectContaining({ currentTime: 435 }))
+    })
+
+    it('seeking out of the finished state makes the book playable again', async () => {
+      const player = await playMultifile()
+      player.seek(750)
+      audio.endFile()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().status).toBe('ended')
+
+      player.seek(100)
+
+      expect(player.getState().status).toBe('paused')
+      expect(player.getState().currentTime).toBe(100)
+    })
   })
 })

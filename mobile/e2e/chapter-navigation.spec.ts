@@ -63,6 +63,8 @@ function controls(page: Page) {
     seekBar: dock.getByRole('slider', { name: 'Seek' }),
     /** The elapsed-time readout (the first of the two clocks under the seek bar). */
     elapsed: dock.locator('p:has(> span) > span').first(),
+    /** The total-duration readout (the second clock under the seek bar). */
+    total: dock.locator('p:has(> span) > span').nth(1),
     list: page.locator('#player-chapter-list')
   }
 }
@@ -202,7 +204,14 @@ test.describe('multi-file book without chapters (abs_e2e_multifile)', () => {
     await expect(rows.nth(0)).toHaveAttribute('aria-current', 'true')
   })
 
-  test('Next from the start goes to 240; Previous from the start of the third file goes back to 240', async ({ page }) => {
+  test('the whole book is one timeline: the duration is the sum of the three files', async ({ page }) => {
+    // 240 + 180 + 330 = 750 s. The HTML audio adapter used to load only the first file, so this
+    // read 4:00 and nothing past 240 s was reachable (see htmlAudioPlayer's trackTimeline).
+    await expect(controls(page).total).toHaveText(clock(750)) // 12:30
+    await expect(controls(page).seekBar).toHaveAttribute('max', '750')
+  })
+
+  test('Next from the start goes to 240; Previous from just past the third file start goes back to 240', async ({ page }) => {
     const { toggle, previous, next, elapsed } = controls(page)
 
     await next.click()
@@ -216,8 +225,16 @@ test.describe('multi-file book without chapters (abs_e2e_multifile)', () => {
     await expect(elapsed).toHaveText(clock(420))
     await expect(next).toBeDisabled()
 
+    // Just past the third file's start (within the 3 s restart window), so Previous goes back a
+    // whole track rather than restarting Track 3. Only reachable now that the seek bar spans the
+    // whole book instead of stopping at the first file's 240 s.
+    await seekTo(page, 421)
+    await expect(toggle).toContainText('Track 3')
+    await expect(elapsed).toHaveText(clock(421))
+
     await previous.click()
     await expect(toggle).toContainText('Track 2')
+    await expect(toggle).toContainText('2 of 3')
     await expect(elapsed).toHaveText(clock(240))
   })
 })

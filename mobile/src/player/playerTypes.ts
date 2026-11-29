@@ -57,4 +57,8 @@ export interface AudioLike {
   paused: boolean
   play(): Promise<void>
   pause(): void
+  /** Fired at the end of the loaded file. The player uses it to roll a multi-file book over into
+   * its next audio file, so it is the one event the whole-book timeline depends on. Optional so a
+   * test double only needs it when it exercises a rollover. */
+  onended?: (() => void) | null
 }
