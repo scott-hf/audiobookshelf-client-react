@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -44,7 +44,15 @@ vi.mock('../native/castPlugin', () => ({
 const downloadedItems = vi.hoisted(() => ({ localItems: [] as Array<Record<string, unknown>> }))
 
 vi.mock('../downloads/DownloadProvider', () => ({
-  useDownloads: () => ({ queue: [], localItems: downloadedItems.localItems, pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), download: vi.fn(), isLocal: () => false })
+  useDownloads: () => ({
+    queue: [],
+    localItems: downloadedItems.localItems,
+    pause: vi.fn(),
+    resume: vi.fn(),
+    cancel: vi.fn(),
+    download: vi.fn(),
+    isLocal: () => false
+  })
 }))
 
 type SessionResult = { id: string; currentTime: number; audioTracks: Array<{ index: number; contentUrl: string; duration: number }> }
@@ -63,12 +71,12 @@ function emit(state: Partial<NativePlayerState> & Pick<NativePlayerState, 'state
   })
 }
 
-function renderPlayer(startSession: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(makeSession())) {
+function renderPlayer(startSession: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(makeSession()), libraryItem?: Record<string, unknown>) {
   const client = withClientDefaults({
     startSession,
     closeSession: vi.fn().mockResolvedValue(undefined),
     syncSession: vi.fn().mockResolvedValue(undefined),
-    getLibraryItem: vi.fn().mockRejectedValue(new Error('offline'))
+    getLibraryItem: libraryItem ? vi.fn().mockResolvedValue(libraryItem) : vi.fn().mockRejectedValue(new Error('offline'))
   } as unknown as Partial<AbsClient>)
   const authValue: AuthContextValue = {
     state: { status: 'authenticated', serverUrl: 'https://books.test' },
@@ -122,7 +130,12 @@ describe('PlayerPage offline metadata fallback', () => {
         libraryItemId: 'b1',
         serverConnectionId: 'https://books.test',
         folderUri: '/d/b1',
-        manifestJson: JSON.stringify({ title: 'Offline Title', author: 'Offline Author', coverPath: '/d/b1/cover.jpg', tracks: [{ trackIndex: 0, path: '/d/b1/a.mp3', duration: 3600 }] }),
+        manifestJson: JSON.stringify({
+          title: 'Offline Title',
+          author: 'Offline Author',
+          coverPath: '/d/b1/cover.jpg',
+          tracks: [{ trackIndex: 0, path: '/d/b1/a.mp3', duration: 3600 }]
+        }),
         completedAt: 1
       }
     ]
@@ -293,7 +306,12 @@ describe('PlayerPage layout (structural guarantees)', () => {
         libraryItemId: 'b1',
         serverConnectionId: 'https://books.test',
         folderUri: '/d/b1',
-        manifestJson: JSON.stringify({ title: 'Long Book', author: 'An Author', coverPath: '/d/b1/cover.jpg', tracks: [{ trackIndex: 0, path: '/d/b1/a.mp3', duration: 3600 }] }),
+        manifestJson: JSON.stringify({
+          title: 'Long Book',
+          author: 'An Author',
+          coverPath: '/d/b1/cover.jpg',
+          tracks: [{ trackIndex: 0, path: '/d/b1/a.mp3', duration: 3600 }]
+        }),
         completedAt: 1
       }
     ]
@@ -431,6 +449,228 @@ describe('PlayerPage lifecycle', () => {
     })
 
     expect(nativePlugin.stop).not.toHaveBeenCalled()
+  })
+})
+
+/** An expanded single-file m4b with three chapters, as `getLibraryItem` returns it. */
+function chapteredItem(
+  chapters = [
+    { id: 0, start: 0, end: 600, title: 'Opening Credits' },
+    { id: 1, start: 600, end: 1800, title: 'An Unexpected Party' },
+    { id: 2, start: 1800, end: 3600, title: 'Roast Mutton' }
+  ]
+) {
+  return {
+    id: 'b1',
+    media: {
+      metadata: { title: 'The Hobbit', authorName: 'J. R. R. Tolkien' },
+      chapters,
+      tracks: [{ index: 1, startOffset: 0, duration: 3600 }]
+    }
+  }
+}
+
+describe('PlayerPage chapters and previous/next track', () => {
+  it('shows the playing chapter and where it sits in the book', async () => {
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+
+    const toggle = await screen.findByTestId('player-chapter-toggle')
+    expect(toggle).toHaveTextContent('An Unexpected Party')
+    expect(toggle).toHaveTextContent('2 of 3')
+    // One tick per chapter boundary (not one at 0:00).
+    expect(screen.getAllByTestId('chapter-marker')).toHaveLength(2)
+  })
+
+  it('next track skips to the start of the next chapter', async () => {
+    const user = userEvent.setup()
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+
+    await user.click(screen.getByRole('button', { name: 'Next Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 1800 })
+    // Now in the last chapter: there is no next track.
+    expect(screen.getByTestId('player-chapter-toggle')).toHaveTextContent('Roast Mutton')
+    expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
+  })
+
+  it('previous track restarts the chapter, and goes to the previous one right after a chapter starts', async () => {
+    const user = userEvent.setup()
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+
+    await user.click(screen.getByRole('button', { name: 'Previous Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 600 })
+
+    // A second press straight away, at the chapter's start, goes back one chapter.
+    await user.click(screen.getByRole('button', { name: 'Previous Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 0 })
+    expect(screen.getByTestId('player-chapter-toggle')).toHaveTextContent('Opening Credits')
+  })
+
+  it('lists every chapter and seeks to the one tapped', async () => {
+    const user = userEvent.setup()
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+
+    await user.click(await screen.findByTestId('player-chapter-toggle'))
+    const list = screen.getByRole('list')
+    // The list takes the cover's place in the scrolling info region, never the controls dock.
+    expect(screen.getByTestId('player-info')).toContainElement(list)
+    expect(within(list).getAllByRole('button')).toHaveLength(3)
+    expect(within(list).getByRole('button', { name: /An Unexpected Party/ })).toHaveAttribute('aria-current', 'true')
+
+    await user.click(within(list).getByRole('button', { name: /Roast Mutton/ }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 1800 })
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('treats each audio file as a track when a downloaded multi-file book has no chapters', async () => {
+    const user = userEvent.setup()
+    downloadedItems.localItems = [
+      {
+        libraryItemId: 'b1',
+        serverConnectionId: 'https://books.test',
+        folderUri: '/d/b1',
+        manifestJson: JSON.stringify({
+          title: 'Dracula',
+          tracks: [
+            { trackIndex: 0, path: '/d/b1/01.mp3', duration: 1200 },
+            { trackIndex: 1, path: '/d/b1/02.mp3', duration: 1300 }
+          ]
+        }),
+        completedAt: 1
+      }
+    ]
+    renderPlayer()
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 100, duration: 2500, playWhenReady: true })
+
+    expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('Track 1')
+    await user.click(screen.getByRole('button', { name: 'Next Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 1200 })
+  })
+
+  it('offers no track skipping for a single-file book without chapters', async () => {
+    renderPlayer(undefined, chapteredItem([]))
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+    await screen.findByRole('heading', { name: 'The Hobbit' })
+
+    expect(screen.queryByTestId('player-chapter-toggle')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous Chapter' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
+  })
+
+  it('draws a tick per chapter boundary up to 120 chapters, and none above that', async () => {
+    const manyChapters = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: index, start: index * 10, end: (index + 1) * 10, title: `Ch ${index + 1}` }))
+
+    const atLimit = renderPlayer(undefined, chapteredItem(manyChapters(120)))
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 5, duration: 1200, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+    expect(screen.getAllByTestId('chapter-marker')).toHaveLength(119)
+    atLimit.unmount()
+
+    nativePlugin.addListener.mockClear()
+    renderPlayer(undefined, chapteredItem(manyChapters(121)))
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 5, duration: 1210, playWhenReady: true })
+    // The label and list still work; only the seek-bar ticks are left out.
+    expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('1 of 121')
+    expect(screen.queryAllByTestId('chapter-marker')).toHaveLength(0)
+  })
+
+  it('draws no ticks for a single chapter', async () => {
+    renderPlayer(undefined, chapteredItem([{ id: 0, start: 0, end: 3600, title: 'Whole Book' }]))
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+    expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('1 of 1')
+    expect(screen.queryAllByTestId('chapter-marker')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
+  })
+
+  it('uses the chapters stored in the download manifest when the server item is unreachable', async () => {
+    const user = userEvent.setup()
+    downloadedItems.localItems = [
+      {
+        libraryItemId: 'b1',
+        serverConnectionId: 'https://books.test',
+        folderUri: '/d/b1',
+        manifestJson: JSON.stringify({
+          title: 'Offline Book',
+          tracks: [{ trackIndex: 0, path: '/d/b1/a.m4b', duration: 3600 }],
+          chapters: [
+            { id: 0, start: 0, end: 1000, title: 'One' },
+            { id: 1, start: 1000, end: 3600, title: 'Two' }
+          ]
+        }),
+        completedAt: 1
+      }
+    ]
+    renderPlayer()
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 50, playWhenReady: true })
+
+    expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('One')
+    await user.click(screen.getByRole('button', { name: 'Next Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 1000 })
+  })
+
+  it('treats each audio file as a track for a streamed multi-file book without chapters', async () => {
+    const user = userEvent.setup()
+    const item = {
+      id: 'b1',
+      media: {
+        metadata: { title: 'Dracula' },
+        chapters: [],
+        tracks: [
+          { index: 1, startOffset: 0, duration: 1200 },
+          { index: 2, startOffset: 1200, duration: 1300 }
+        ]
+      }
+    }
+    renderPlayer(undefined, item)
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 1500, duration: 2500, playWhenReady: true })
+
+    expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('Track 2')
+    expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Previous Chapter' }))
+    expect(nativePlugin.seek).toHaveBeenLastCalledWith({ seconds: 1200 })
+  })
+
+  it('keeps previous/next enabled while buffering', async () => {
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'buffering', currentTime: 700, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+    // Buffering is not disabled (the user may still skip away from a stalled buffer).
+    expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeEnabled()
+  })
+
+  it('puts previous/next track on either side of the jump controls, in the dock', async () => {
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+
+    const row = screen.getByRole('button', { name: 'Pause' }).parentElement as HTMLElement
+    expect(screen.getByTestId('player-controls')).toContainElement(row)
+    expect(Array.from(row.children).map((child) => child.getAttribute('aria-label'))).toEqual([
+      'Previous Chapter',
+      'Jump backward',
+      'Pause',
+      'Jump forward',
+      'Next Chapter'
+    ])
   })
 })
 

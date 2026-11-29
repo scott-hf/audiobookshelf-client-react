@@ -92,6 +92,16 @@ export interface AbsLibraryItemMedia {
   duration?: number | null
   /** Only present on an expanded item (`getLibraryItem`), not on list results. */
   chapters?: AbsChapter[] | null
+  /** The book's audio files in play order, with whole-book `startOffset`s (seconds). Expanded item
+   * only. The player falls back to these as chapters when a multi-file book has none. */
+  tracks?: AbsMediaTrack[] | null
+}
+
+/** One audio file on an expanded item's `media.tracks`. */
+export interface AbsMediaTrack {
+  index: number
+  startOffset: number
+  duration: number
 }
 
 /**
@@ -250,4 +260,8 @@ export interface AbsPlaybackSession {
   id: string
   currentTime: number
   audioTracks: AbsAudioTrack[]
+  /** The book's chapters in whole-book seconds. The server's session carries them; an offline load
+   * fills them from the download manifest. The native player reads `start`, `end` and `title` to
+   * make notification, lock-screen and headset previous/next skip chapters (`ChapterNavigator`). */
+  chapters?: AbsChapter[]
 }

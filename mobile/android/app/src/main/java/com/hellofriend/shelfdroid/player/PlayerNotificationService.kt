@@ -22,10 +22,12 @@ import com.hellofriend.shelfdroid.PlayerCommand
 import com.hellofriend.shelfdroid.managers.SleepTimerManager
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.ExoPlayer
+import com.google.android.exoplayer2.ForwardingPlayer
 import com.google.android.exoplayer2.MediaItem
 import com.google.android.exoplayer2.DefaultLoadControl
 import com.google.android.exoplayer2.PlaybackParameters
 import com.google.android.exoplayer2.Player
+import com.google.android.exoplayer2.Timeline
 import com.google.android.exoplayer2.audio.AudioAttributes
 import com.google.android.exoplayer2.source.ConcatenatingMediaSource
 import com.google.android.exoplayer2.source.MediaSource
@@ -35,6 +37,7 @@ import com.google.android.exoplayer2.upstream.DefaultDataSource
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSource
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
 import com.hellofriend.shelfdroid.data.PlaybackSession
+import com.hellofriend.shelfdroid.data.SessionChapter
 
 /**
  * Foreground service owning the ExoPlayer instance, MediaSessionCompat, and playback
@@ -110,6 +113,15 @@ class PlayerNotificationService : Service() {
     lateinit var stateStore: PlaybackStateStore
 
     private lateinit var playerListener: PlayerListener
+
+    /** Per-file durations of the loaded session, in window order (built in [load]); empty until
+     * the first load. Immutable, so safe to read from any thread. */
+    @Volatile
+    private var trackTimeline = TrackTimeline(emptyList())
+
+    /** The loaded session's chapters (whole-book seconds); empty until a load that carries some. */
+    @Volatile
+    private var sessionChapters: List<SessionChapter> = emptyList()
 
     /** Position ticker: ExoPlayer only reports state changes, so while playing/buffering this
      * re-emits the snapshot every [POSITION_TICK_MS]. Runs on the main looper (the ExoPlayer's
@@ -212,8 +224,12 @@ class PlayerNotificationService : Service() {
         playerNotificationManager = builder.build()
         playerNotificationManager.setMediaSessionToken(mediaSession.sessionToken)
         playerNotificationManager.setUsePlayPauseActions(true)
-        playerNotificationManager.setUseNextAction(false)
-        playerNotificationManager.setUsePreviousAction(false)
+        // Previous/next are CHAPTER navigation (see [ChapterNavigationPlayer]); the buttons only
+        // appear while the loaded book has chapters to skip between.
+        playerNotificationManager.setUseNextAction(true)
+        playerNotificationManager.setUsePreviousAction(true)
+        playerNotificationManager.setUseNextActionInCompactView(true)
+        playerNotificationManager.setUsePreviousActionInCompactView(true)
         playerNotificationManager.setUseChronometer(false)
         playerNotificationManager.setUseStopAction(false)
         playerNotificationManager.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -260,7 +276,7 @@ class PlayerNotificationService : Service() {
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
         player.setAudioAttributes(audioAttributes, true)
-        playerNotificationManager.setPlayer(player)
+        playerNotificationManager.setPlayer(ChapterNavigationPlayer(player))
     }
 
     /*
@@ -327,10 +343,40 @@ class PlayerNotificationService : Service() {
         val allLocal = sortedTracks.all { track -> LOCAL_URI_SCHEMES.any { scheme -> !scheme.startsWith("http") && track.contentUrl.startsWith(scheme) } }
         player.setWakeMode(if (allLocal) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
 
+        // One window per track, in `sortedTracks` order: the timeline maps whole-book time (what
+        // `session.currentTime` and every JS-facing position is) onto those windows.
+        val timeline = TrackTimeline.fromSessionSeconds(sortedTracks.map { it.duration })
+        trackTimeline = timeline
+        sessionChapters = session.chapters
+
         player.setMediaSource(mediaSource)
-        player.seekTo((session.currentTime * 1000).toLong())
+        val (startWindow, startOffsetMs) = timeline.locate((session.currentTime * 1000).toLong())
+        player.seekTo(startWindow, startOffsetMs)
         player.prepare()
     }
+
+    /** The current session's [TrackTimeline], with any unknown (0) track duration filled from the
+     * duration ExoPlayer has learned for that window so far. Main thread only (reads the player). */
+    fun currentTimeline(): TrackTimeline {
+        val base = trackTimeline
+        if (!base.hasUnknownDuration || !::player.isInitialized) return base
+        val timeline = player.currentTimeline
+        val window = Timeline.Window()
+        return base.withFallbacks { index ->
+            if (index < timeline.windowCount) {
+                val durationMs = timeline.getWindow(index, window).durationMs
+                if (durationMs == C.TIME_UNSET) 0L else durationMs
+            } else 0L
+        }
+    }
+
+    /** Chapter navigation for the loaded session: its own chapters, else one per file for a
+     * multi-file book, else none. Main thread only (via [currentTimeline]). */
+    fun currentChapters(): ChapterNavigator = ChapterNavigator.resolve(sessionChapters, currentTimeline())
+
+    /** Whole-book position right now, for jumps and the task-removed recovery write. */
+    private fun globalPositionMs(): Long =
+        currentTimeline().toGlobal(player.currentMediaItemIndex, player.currentPosition)
 
     /** WI-1496 t800 Task 5: `content://`/`file://` are already-complete local-playback URIs
      * (`offlineSource.ts`'s `toLocalUri` output) -- pass through untouched, exactly like the
@@ -356,16 +402,20 @@ class PlayerNotificationService : Service() {
         player.playWhenReady = false
     }
 
+    /** [positionMs] is WHOLE-BOOK time (as for the JS bridge and the media session); it is mapped
+     * onto the right file (window) via [currentTimeline]. */
     fun seekTo(positionMs: Long) {
-        player.seekTo(positionMs.coerceAtLeast(0))
+        val (windowIndex, offsetMs) = currentTimeline().locate(positionMs)
+        // A stale timeline (e.g. before any load) must not point past the player's windows.
+        player.seekTo(windowIndex.coerceAtMost(maxOf(0, player.mediaItemCount - 1)), offsetMs)
     }
 
     fun jumpForward() {
-        seekTo(player.currentPosition + JUMP_FORWARD_MS)
+        seekTo(globalPositionMs() + JUMP_FORWARD_MS)
     }
 
     fun jumpBackward() {
-        seekTo(player.currentPosition - JUMP_BACKWARD_MS)
+        seekTo(globalPositionMs() - JUMP_BACKWARD_MS)
     }
 
     fun setRate(rate: Float) {
@@ -382,14 +432,40 @@ class PlayerNotificationService : Service() {
         sleepCheckHandler.postDelayed(sleepCheckRunnable, 1_000)
     }
 
-    /** Track-level skip (multi-track sessions only) -- chapter navigation is out of scope until
-     * the [PlaybackSession] contract carries chapter data. */
+    /** "Next track" is the next CHAPTER (same meaning as the in-app buttons, see
+     * [ChapterNavigator]); a no-op in the last chapter or when the book has no chapters. The target
+     * is whole-book time, mapped onto the right file by [seekTo]. */
     fun skipToNext() {
-        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+        if (!::player.isInitialized) return
+        val target = currentChapters().nextTargetMs(globalPositionMs()) ?: return
+        seekTo(target)
     }
 
+    /** "Previous track": restarts the current chapter once past its first few seconds, else goes to
+     * the previous chapter. */
     fun skipToPrevious() {
-        if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+        if (!::player.isInitialized) return
+        val target = currentChapters().previousTargetMs(globalPositionMs()) ?: return
+        seekTo(target)
+    }
+
+    /** What the notification's previous/next buttons talk to: the real player for everything except
+     * track navigation, which is chapter navigation. ExoPlayer would otherwise skip whole audio
+     * files (the entire book, for the usual single m4b) and hide the buttons on a single file. */
+    private inner class ChapterNavigationPlayer(wrapped: Player) : ForwardingPlayer(wrapped) {
+        override fun getAvailableCommands(): Player.Commands {
+            val builder = Player.Commands.Builder().addAll(super.getAvailableCommands())
+            if (currentChapters().isEmpty) builder.removeAll(*NAVIGATION_COMMANDS) else builder.addAll(*NAVIGATION_COMMANDS)
+            return builder.build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+        override fun hasNextMediaItem(): Boolean = currentChapters().nextTargetMs(globalPositionMs()) != null
+        override fun hasPreviousMediaItem(): Boolean = !currentChapters().isEmpty
+        override fun seekToNext() = skipToNext()
+        override fun seekToNextMediaItem() = skipToNext()
+        override fun seekToPrevious() = skipToPrevious()
+        override fun seekToPreviousMediaItem() = skipToPrevious()
     }
 
     /** Stops playback and clears the session.
@@ -426,6 +502,8 @@ class PlayerNotificationService : Service() {
         sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
         sleepTimerManager.cancel()
         player.stop()
+        trackTimeline = TrackTimeline(emptyList())
+        sessionChapters = emptyList()
         currentSession = null
         lastSnapshot = PlayerSnapshot(PlayerStatus.IDLE, 0, 0, lastSnapshot.rate)
     }
@@ -445,7 +523,7 @@ class PlayerNotificationService : Service() {
         val finalState = PlaybackRecovery.taskRemovedState(
             lastSnapshot = lastSnapshot,
             session = currentSession,
-            livePositionMs = if (::player.isInitialized) player.currentPosition else lastSnapshot.currentTimeMs,
+            livePositionMs = if (::player.isInitialized) globalPositionMs() else lastSnapshot.currentTimeMs,
             serverUrl = serverUrl,
             nowMs = System.currentTimeMillis()
         )
@@ -549,14 +627,27 @@ class PlayerNotificationService : Service() {
             PlayerStatus.ERROR -> PlaybackStateCompat.STATE_ERROR
             PlayerStatus.IDLE -> PlaybackStateCompat.STATE_NONE
         }
-        val actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
+        var actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_FAST_FORWARD or
             PlaybackStateCompat.ACTION_REWIND or PlaybackStateCompat.ACTION_STOP
+        // Lock screen / Android Auto / headset previous+next are chapters, offered only when there are some.
+        if (::player.isInitialized && !currentChapters().isEmpty) {
+            actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+        }
         mediaSession.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setState(state, snapshot.currentTimeMs, snapshot.rate)
                 .setActions(actions)
                 .build()
+        )
+    }
+
+    private companion object {
+        val NAVIGATION_COMMANDS = intArrayOf(
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
         )
     }
 

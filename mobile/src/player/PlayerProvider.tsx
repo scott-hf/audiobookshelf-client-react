@@ -11,6 +11,7 @@ import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
 import type { StartSessionOptions } from '../api/absClient'
+import type { AbsChapter } from '../types/abs'
 import { createOfflineProgressReplayer, createOfflineProgressSync, localOfflineProgressStorage, replayUnsyncedOfflineProgress, resolveOfflineStartTime } from './offlineProgress'
 import { LocalTrack, parseLocalManifest, selectPlaybackSource } from './offlineSource'
 import { INITIAL_PLAYER_STATE, PlayerSnapshot, PlayerState } from './playerTypes'
@@ -385,10 +386,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number): Promise<void> {
+  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number, chapters?: AbsChapter[]): Promise<void> {
     if (!nativePlayer) return
     await nativePlayer.load({
-      session: { id: sessionId, currentTime, audioTracks: tracks.map((track) => ({ index: track.index, contentUrl: track.contentUrl, duration: track.duration })) },
+      session: {
+        id: sessionId,
+        currentTime,
+        audioTracks: tracks.map((track) => ({ index: track.index, contentUrl: track.contentUrl, duration: track.duration })),
+        // A streamed session already carries the server's chapters; without these an offline load
+        // would leave the native notification/lock-screen/headset buttons skipping whole files
+        // while the in-app buttons skip chapters.
+        ...(chapters && chapters.length > 0 ? { chapters } : {})
+      },
       accessToken: client.getAccessToken() ?? '',
       serverUrl: client.getServerUrl() ?? ''
     })
@@ -401,7 +410,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setActionError(null)
 
       const local = localItems.find((entry) => entry.libraryItemId === itemId)
-      const source = selectPlaybackSource({ id: itemId }, parseLocalManifest(local))
+      const manifest = parseLocalManifest(local)
+      const source = selectPlaybackSource({ id: itemId }, manifest)
 
       /**
        * Superseded mid-flight: hand our ABS session back so it is not left open forever.
@@ -450,7 +460,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
           // max(server, local), not "prefer the server": after offline listening the server is
           // stale and preferring it would rewind the user, then overwrite their real progress.
-          await loadOfflineTracks(sessionId, source.tracks, resolveOfflineStartTime(serverCurrentTime, localProgress))
+          await loadOfflineTracks(sessionId, source.tracks, resolveOfflineStartTime(serverCurrentTime, localProgress), manifest?.chapters)
           if (generation !== playGenerationRef.current) return await abandon(sync)
 
           // Always populated for offline playback (even with no server session) so a local record

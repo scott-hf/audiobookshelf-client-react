@@ -6,8 +6,12 @@
 // server-init/status probing to satisfy -- just the exact endpoints
 // mobile/src/api/absClient.ts and mobile/src/api/acquisitionClient.ts call.
 import http from 'node:http'
+import { pipeline } from 'node:stream'
+import { createSyntheticWav, parseRange } from './syntheticWav.mjs'
 
 const PORT = Number(process.env.FAKE_ABS_PORT || 4545)
+// 0.0.0.0 (not 127.0.0.1) so an Android emulator can reach this server at http://10.0.2.2:<port>.
+const HOST = process.env.FAKE_ABS_HOST || '0.0.0.0'
 const LIBRARY_ID = process.env.FAKE_ABS_LIBRARY_ID || 'lib1'
 const ITEM_ID = 'abs_e2e_item_1'
 const ACCESS_TOKEN = 'e2e-access-token'
@@ -17,29 +21,6 @@ function send(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) })
   res.end(payload)
-}
-
-/** One second of 16-bit mono silence at 8kHz -- small, valid, and enough for a headless
- * <audio> element to reach readyState >= HAVE_CURRENT_DATA and resolve play(). */
-function silentWav() {
-  const sampleRate = 8000
-  const numSamples = sampleRate
-  const dataSize = numSamples * 2
-  const buffer = Buffer.alloc(44 + dataSize)
-  buffer.write('RIFF', 0)
-  buffer.writeUInt32LE(36 + dataSize, 4)
-  buffer.write('WAVE', 8)
-  buffer.write('fmt ', 12)
-  buffer.writeUInt32LE(16, 16)
-  buffer.writeUInt16LE(1, 20)
-  buffer.writeUInt16LE(1, 22)
-  buffer.writeUInt32LE(sampleRate, 24)
-  buffer.writeUInt32LE(sampleRate * 2, 28)
-  buffer.writeUInt16LE(2, 32)
-  buffer.writeUInt16LE(16, 34)
-  buffer.write('data', 36)
-  buffer.writeUInt32LE(dataSize, 40)
-  return buffer
 }
 
 function readBody(req) {
@@ -60,6 +41,123 @@ const libraryItem = {
   userMediaProgress: null
 }
 
+// --- Playback fixtures for manual / emulator verification of previous- and next-track ----------
+// Real, seekable WAV audio is synthesized on demand (see syntheticWav.mjs); ffmpeg is not needed.
+// Track indexes are 1-based, as on a real Audiobookshelf server.
+
+/** Single audio file with embedded chapters (the common m4b shape). 14 minutes, 8 chapters. */
+const CHAPTERED_ID = 'abs_e2e_chaptered'
+const CHAPTER_STARTS = [0, 90, 200, 300, 420, 540, 660, 750]
+const CHAPTERED_DURATION = 840
+const CHAPTER_TITLES = [
+  'Opening Credits',
+  'Chapter 1: The Departure',
+  'Chapter 2: Open Water',
+  'Chapter 3: The Storm',
+  'Chapter 4: Landfall',
+  'Chapter 5: The Long Road',
+  'Chapter 6: Homecoming',
+  'Epilogue'
+]
+const chapteredChapters = CHAPTER_STARTS.map((start, index) => ({
+  id: index,
+  start,
+  end: index + 1 < CHAPTER_STARTS.length ? CHAPTER_STARTS[index + 1] : CHAPTERED_DURATION,
+  title: CHAPTER_TITLES[index]
+}))
+
+/** Several audio files and NO chapters: exercises the one-chapter-per-file fallback. */
+const MULTIFILE_ID = 'abs_e2e_multifile'
+const MULTIFILE_DURATIONS = [240, 180, 330]
+const MULTIFILE_DURATION = MULTIFILE_DURATIONS.reduce((total, d) => total + d, 0)
+
+/** `<itemId>/<file id>` -> synthetic wav. Pitch steps up with each chapter / file. */
+const audioFiles = new Map()
+audioFiles.set(
+  `${CHAPTERED_ID}/t1`,
+  createSyntheticWav(CHAPTERED_DURATION, (time) => {
+    let chapter = 0
+    for (let i = 0; i < CHAPTER_STARTS.length; i++) if (time >= CHAPTER_STARTS[i]) chapter = i
+    return 220 * 2 ** (chapter / 6)
+  })
+)
+MULTIFILE_DURATIONS.forEach((duration, i) => {
+  audioFiles.set(`${MULTIFILE_ID}/t${i + 1}`, createSyntheticWav(duration, () => 220 * 2 ** ((i * 2) / 6)))
+})
+
+function buildTracks(itemId, durations) {
+  let offset = 0
+  return durations.map((duration, i) => {
+    const track = {
+      index: i + 1,
+      startOffset: offset,
+      duration,
+      title: `Part ${i + 1}.wav`,
+      contentUrl: `/api/items/${itemId}/file/t${i + 1}`,
+      mimeType: 'audio/x-wav',
+      codec: 'pcm_s16le',
+      metadata: { filename: `Part ${i + 1}.wav`, ext: '.wav', size: 44 + Math.round(duration * 8000) * 2 }
+    }
+    offset += duration
+    return track
+  })
+}
+
+const fixtureItems = [
+  {
+    id: CHAPTERED_ID,
+    libraryId: LIBRARY_ID,
+    mediaType: 'book',
+    media: {
+      metadata: { title: 'The Chaptered Voyage', authorName: 'Test Author', description: 'One audio file with eight embedded chapters.' },
+      duration: CHAPTERED_DURATION,
+      chapters: chapteredChapters,
+      tracks: buildTracks(CHAPTERED_ID, [CHAPTERED_DURATION])
+    },
+    userMediaProgress: null
+  },
+  {
+    id: MULTIFILE_ID,
+    libraryId: LIBRARY_ID,
+    mediaType: 'book',
+    media: {
+      metadata: { title: 'Three Part Harmony', authorName: 'Test Author', description: 'Three audio files and no chapters.' },
+      duration: MULTIFILE_DURATION,
+      chapters: [],
+      tracks: buildTracks(MULTIFILE_ID, MULTIFILE_DURATIONS)
+    },
+    userMediaProgress: null
+  }
+]
+const itemsById = new Map([[ITEM_ID, libraryItem], ...fixtureItems.map((item) => [item.id, item])])
+
+/** A list result never carries chapters/tracks (the app asks for the minified list). */
+function minified(item) {
+  const { chapters, tracks, ...media } = item.media
+  return { ...item, media }
+}
+
+/** Streams a synthetic WAV with HTTP range support (ExoPlayer requires 206 partial content). */
+function serveAudio(req, res, wav) {
+  const range = parseRange(req.headers.range, wav.size)
+  const base = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes' }
+  if (range === 'unsatisfiable') {
+    res.writeHead(416, { ...base, 'content-range': `bytes */${wav.size}` })
+    return res.end()
+  }
+  const start = range ? range.start : 0
+  const end = range ? range.end : wav.size - 1
+  res.writeHead(range ? 206 : 200, {
+    ...base,
+    'content-length': end - start + 1,
+    ...(range ? { 'content-range': `bytes ${start}-${end}/${wav.size}` } : {})
+  })
+  if (req.method === 'HEAD') return res.end()
+  pipeline(wav.read(start, end), res, () => {
+    /* a player closing the connection mid-stream is normal */
+  })
+}
+
 let acquisitions = []
 let acquisitionSeq = 0
 
@@ -72,8 +170,9 @@ const server = http.createServer(async (req, res) => {
   // so, unlike the same-origin web app's Next.js proxy, every response needs real CORS headers
   // or the browser drops it client-side before ShelfDroid ever sees a status code.
   res.setHeader('access-control-allow-origin', '*')
-  res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS')
-  res.setHeader('access-control-allow-headers', 'authorization, content-type, x-return-tokens, x-refresh-token')
+  res.setHeader('access-control-allow-methods', 'GET, HEAD, POST, DELETE, OPTIONS')
+  res.setHeader('access-control-allow-headers', 'authorization, content-type, range, x-return-tokens, x-refresh-token')
+  res.setHeader('access-control-expose-headers', 'content-length, content-range, accept-ranges')
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
     return res.end()
@@ -87,15 +186,18 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { user: { accessToken: ACCESS_TOKEN, refreshToken: REFRESH_TOKEN } })
   }
 
-  // The <audio> element loads this directly (absClient.authorizedStreamUrl appends the token
-  // as a query param, not a header, since <audio src> cannot carry an Authorization header).
-  // A tiny valid silent WAV so a headless browser's audio.play() actually resolves instead of
-  // rejecting on a 404/empty body.
-  if (req.method === 'GET' && url.pathname === `/api/items/${ITEM_ID}/file/f1`) {
-    if (url.searchParams.get('token') !== ACCESS_TOKEN) return send(res, 401, { message: 'Unauthorized' })
-    const wav = silentWav()
-    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': wav.length })
-    return res.end(wav)
+  // The <audio> element (and, on Android, ExoPlayer) loads this directly. absClient's
+  // authorizedStreamUrl appends the token as a query param, since <audio src> cannot carry an
+  // Authorization header; a native client may send the Bearer header instead, so either is
+  // accepted. Byte-range requests are honoured (206). The original fixture item serves a tiny
+  // valid silent WAV so a headless browser's audio.play() resolves instead of rejecting.
+  const fileMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/file\/([^/]+)$/)
+  if ((req.method === 'GET' || req.method === 'HEAD') && fileMatch) {
+    if (url.searchParams.get('token') !== ACCESS_TOKEN && auth !== `Bearer ${ACCESS_TOKEN}`) return send(res, 401, { message: 'Unauthorized' })
+    if (fileMatch[1] === ITEM_ID && fileMatch[2] === 'f1') return serveAudio(req, res, createSyntheticWav(1, () => 0))
+    const wav = audioFiles.get(`${fileMatch[1]}/${fileMatch[2]}`)
+    if (!wav) return send(res, 404, { message: 'No such audio file' })
+    return serveAudio(req, res, wav)
   }
 
   if (auth !== `Bearer ${ACCESS_TOKEN}`) {
@@ -107,16 +209,28 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { libraries: [{ id: LIBRARY_ID, name: 'E2E Library', mediaType: 'book' }] })
   }
   if (req.method === 'GET' && url.pathname === `/api/libraries/${LIBRARY_ID}/items`) {
-    return send(res, 200, { results: [libraryItem], total: 1 })
+    const results = [...itemsById.values()].map(minified)
+    return send(res, 200, { results, total: results.length })
   }
-  if (req.method === 'GET' && url.pathname === `/api/items/${ITEM_ID}`) {
-    return send(res, 200, libraryItem)
+  // The library home screen's shelves: none needed, but the endpoint must answer 200.
+  if (req.method === 'GET' && url.pathname === `/api/libraries/${LIBRARY_ID}/personalized`) return send(res, 200, [])
+  if (req.method === 'GET' && url.pathname === '/api/me') {
+    return send(res, 200, { id: 'u1', username: 'e2e-admin', type: 'admin', mediaProgress: [] })
   }
-  if (req.method === 'POST' && url.pathname === `/api/items/${ITEM_ID}/play`) {
-    return send(res, 200, { id: 'session1', currentTime: 0, audioTracks: [{ index: 0, contentUrl: `/api/items/${ITEM_ID}/file/f1`, duration: 3600 }] })
+  const itemMatch = url.pathname.match(/^\/api\/items\/([^/]+)$/)
+  if (req.method === 'GET' && itemMatch && itemsById.has(itemMatch[1])) {
+    return send(res, 200, itemsById.get(itemMatch[1]))
   }
-  if (req.method === 'POST' && url.pathname === '/api/session/session1/sync') return send(res, 200, {})
-  if (req.method === 'POST' && url.pathname === '/api/session/session1/close') return send(res, 200, {})
+  const playMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/play$/)
+  if (req.method === 'POST' && playMatch && itemsById.has(playMatch[1])) {
+    const item = itemsById.get(playMatch[1])
+    if (item.id === ITEM_ID) {
+      return send(res, 200, { id: 'session1', currentTime: 0, audioTracks: [{ index: 0, contentUrl: `/api/items/${ITEM_ID}/file/f1`, duration: 3600 }] })
+    }
+    const audioTracks = item.media.tracks.map(({ index, startOffset, duration, contentUrl, mimeType }) => ({ index, startOffset, duration, contentUrl, mimeType }))
+    return send(res, 200, { id: `session-${item.id}`, libraryItemId: item.id, currentTime: 0, duration: item.media.duration, audioTracks, chapters: item.media.chapters })
+  }
+  if (req.method === 'POST' && /^\/api\/session\/[^/]+\/(sync|close)$/.test(url.pathname)) return send(res, 200, {})
 
   // --- Acquisition gateway ---
   if (req.method === 'GET' && url.pathname === '/acquisition-api/v1/status') {
@@ -185,6 +299,6 @@ const server = http.createServer(async (req, res) => {
   return send(res, 404, { code: 'not_found', message: 'unhandled fake route' })
 })
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[fake-abs] listening on http://127.0.0.1:${PORT} (library ${LIBRARY_ID})`)
+server.listen(PORT, HOST, () => {
+  console.log(`[fake-abs] listening on http://${HOST}:${PORT} (library ${LIBRARY_ID}); emulator URL http://10.0.2.2:${PORT}`)
 })

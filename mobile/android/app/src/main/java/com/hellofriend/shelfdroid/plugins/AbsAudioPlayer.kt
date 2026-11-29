@@ -15,6 +15,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
+import com.hellofriend.shelfdroid.player.ChapterNavigator
 import com.hellofriend.shelfdroid.player.PlayerNotificationService
 import com.hellofriend.shelfdroid.player.PlayerSnapshot
 
@@ -83,7 +84,10 @@ class AbsAudioPlayer : Plugin() {
         val session = PlaybackSession(
             id = sessionObj.getString("id") ?: return call.reject("Missing 'session.id'"),
             currentTime = sessionObj.optDouble("currentTime", 0.0),
-            audioTracks = tracks
+            audioTracks = tracks,
+            // Optional: a streaming session carries the server's chapters, an offline load passes
+            // the manifest's. Absent -> per-file fallback for multi-file books (ChapterNavigator).
+            chapters = ChapterNavigator.parseSessionChapters(sessionObj.optJSONArray("chapters"))
         )
 
         onMainThread(call) { svc.load(session, accessToken, serverUrl) }

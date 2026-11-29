@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { mergeClasses } from '@/lib/merge-classes'
 import { useAuth } from '../auth/AuthProvider'
 import BookCover from '../components/BookCover'
+import { chapterIndexAt, nextChapterTarget, previousChapterTarget, resolveChapters } from '../player/chapters'
 import type { PlayerStatus } from '../player/playerTypes'
 import { useDownloads } from '../downloads/DownloadProvider'
 import { localCoverSrc, parseLocalManifest } from '../player/offlineSource'
@@ -35,6 +36,10 @@ const SLEEP_TIMER_MINUTES = [5, 10, 15, 30, 45, 60, 90]
 const JUMP_BACK_SECONDS = 10
 const JUMP_FORWARD_SECONDS = 30
 
+/** Above this many chapters the seek-bar ticks would sit a pixel or two apart on a phone and read as
+ * a solid smear, so they are left out (the chapter label and list still work). */
+const MAX_CHAPTER_MARKERS = 120
+
 const STATUS_LABEL_KEYS: Record<PlayerStatus, TranslationKey> = {
   idle: 'MessagePlayerStatusIdle',
   loading: 'MessagePlayerStatusLoading',
@@ -57,6 +62,17 @@ export default function PlayerPage() {
   // the button shows the chosen duration rather than a countdown.
   const [sleepMinutes, setSleepMinutes] = useState<number | null>(null)
   const [sleepPickerOpen, setSleepPickerOpen] = useState(false)
+  // The chapter list takes the cover's place in the self-scrolling info region, so a long list
+  // scrolls there and never pushes the transport controls off screen.
+  const [chaptersOpen, setChaptersOpen] = useState(false)
+  const chapterListRef = useRef<HTMLDivElement>(null)
+
+  // Opening the list shows the playing chapter, not chapter 1 of 60. Only on open: following the
+  // position on every tick would fight the user's own scrolling. (jsdom has no scrollIntoView.)
+  useEffect(() => {
+    if (!chaptersOpen) return
+    chapterListRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView?.({ block: 'center' })
+  }, [chaptersOpen])
 
   useEffect(() => {
     if (itemId && state.itemId !== itemId) {
@@ -85,6 +101,7 @@ export default function PlayerPage() {
     if (!itemId) return
     let cancelled = false
     setItem(null)
+    setChaptersOpen(false)
     client
       .getLibraryItem(itemId)
       .then((result) => {
@@ -118,6 +135,17 @@ export default function PlayerPage() {
   const authorName = item?.media.metadata.authorName ?? offline?.author
   const coverUrl = item ? client.authorizedStreamUrl(`/api/items/${encodeURIComponent(itemId)}/cover`) : localCoverSrc(offline?.coverPath)
 
+  // Chapters come from the same place as the title: the live item, else the download manifest.
+  // "Previous/next track" means previous/next chapter -- see player/chapters.ts for why, and for
+  // the multi-file fallback.
+  const chapters = resolveChapters(item?.media.chapters ?? offline?.chapters, item?.media.tracks ?? offline?.tracks)
+  const chapterIndex = chapterIndexAt(chapters, state.currentTime)
+  const currentChapter = chapters.length > 0 ? chapters[Math.max(0, chapterIndex)] : null
+  const chapterTitle = (index: number) => chapters[index].title || t('LabelMobilePlayerTrackTitle', { 0: index + 1 })
+  const previousTarget = previousChapterTarget(chapters, state.currentTime)
+  const nextTarget = nextChapterTarget(chapters, state.currentTime)
+  const showMarkers = duration > 0 && chapters.length > 1 && chapters.length <= MAX_CHAPTER_MARKERS
+
   const chooseSleepTimer = (minutes: number | null) => {
     setSleepMinutes(minutes)
     setSleepTimer(minutes === null ? null : minutes * 60)
@@ -139,21 +167,72 @@ export default function PlayerPage() {
     // dock fits without scrolling and the cover gets the full column height instead.
     <div className="flex h-full min-h-[15rem] flex-col items-center short:min-h-0 short:flex-row short:items-stretch short:gap-4">
       <div data-testid="player-info" className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overscroll-contain short:w-1/2 short:justify-center">
-        {/* Height is capped by the viewport, not the width: the old `w-full max-w-xs` + 2:3 aspect
-            made a 480px-tall cover that alone pushed Pause off-screen. `w-auto` on the cover lets
-            the aspect ratio derive the width from this height. Side by side there is no dock below
-            it, so the cover simply takes what is left of the column. */}
-        <div className="flex h-[min(40dvh,18rem)] w-full shrink-0 justify-center pt-1 short:h-auto short:min-h-0 short:flex-1 short:shrink">
-          <BookCover title={title ?? 'Now playing'} authorName={authorName} coverUrl={coverUrl} className="h-full w-auto" />
-        </div>
+        {chaptersOpen && chapters.length > 0 ? (
+          <div id="player-chapter-list" ref={chapterListRef} className="w-full max-w-sm short:self-stretch">
+            <h2 className="text-foreground px-1 pb-2 text-base font-bold">{t('HeaderChapters')}</h2>
+            <ol>
+              {chapters.map((chapter, index) => {
+                const isCurrent = index === chapterIndex
+                return (
+                  <li key={`${chapter.start}-${index}`}>
+                    <button
+                      type="button"
+                      aria-current={isCurrent ? 'true' : undefined}
+                      onClick={() => {
+                        seek(chapter.start)
+                        setChaptersOpen(false)
+                      }}
+                      className={mergeClasses(
+                        'flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm transition-colors',
+                        isCurrent ? 'bg-bg-hover text-foreground font-semibold' : 'text-foreground-muted hover:bg-bg-hover'
+                      )}
+                    >
+                      <span className="text-foreground-subdued w-7 shrink-0 text-right text-xs tabular-nums">{index + 1}</span>
+                      <span className="min-w-0 flex-1 truncate">{chapterTitle(index)}</span>
+                      <span className="text-foreground-subdued shrink-0 text-xs tabular-nums">{formatTime(chapter.start)}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        ) : (
+          <>
+            {/* Height is capped by the viewport, not the width: the old `w-full max-w-xs` + 2:3 aspect
+                made a 480px-tall cover that alone pushed Pause off-screen. `w-auto` on the cover lets
+                the aspect ratio derive the width from this height. Side by side there is no dock below
+                it, so the cover simply takes what is left of the column. */}
+            <div className="flex h-[min(40dvh,18rem)] w-full shrink-0 justify-center pt-1 short:h-auto short:min-h-0 short:flex-1 short:shrink">
+              <BookCover title={title ?? 'Now playing'} authorName={authorName} coverUrl={coverUrl} className="h-full w-auto" />
+            </div>
 
-        <div className="mt-4 w-full max-w-sm shrink-0 text-center short:mt-2">
-          {title && <h2 className="text-foreground text-lg leading-tight font-bold">{title}</h2>}
-          {authorName && <p className="text-foreground-muted mt-0.5 text-sm">{authorName}</p>}
-        </div>
+            <div className="mt-4 w-full max-w-sm shrink-0 text-center short:mt-2">
+              {title && <h2 className="text-foreground text-lg leading-tight font-bold">{title}</h2>}
+              {authorName && <p className="text-foreground-muted mt-0.5 text-sm">{authorName}</p>}
+            </div>
+          </>
+        )}
       </div>
 
       <div data-testid="player-controls" className="mt-3 w-full max-w-sm shrink-0 short:mt-0 short:w-1/2 short:self-center">
+        {currentChapter && (
+          <button
+            type="button"
+            data-testid="player-chapter-toggle"
+            onClick={() => setChaptersOpen((open) => !open)}
+            aria-expanded={chaptersOpen}
+            aria-controls="player-chapter-list"
+            className="text-foreground hover:bg-bg-hover mb-1 flex w-full items-center justify-center gap-1.5 rounded-md px-2 py-1 text-sm transition-colors"
+          >
+            <span className="material-symbols text-foreground-muted shrink-0 text-lg" aria-hidden="true">
+              {chaptersOpen ? 'close' : 'format_list_bulleted'}
+            </span>
+            <span className="min-w-0 truncate font-semibold">{chapterTitle(Math.max(0, chapterIndex))}</span>
+            <span className="text-foreground-subdued shrink-0 text-xs tabular-nums">
+              {t('LabelPlayerChapterNumberMarker', { 0: Math.max(0, chapterIndex) + 1, 1: chapters.length })}
+            </span>
+          </button>
+        )}
         <p className="text-foreground-subdued mb-1 text-center text-xs" aria-live="polite">
           {statusLabel}
         </p>
@@ -161,6 +240,15 @@ export default function PlayerPage() {
           {/* Visual track sits behind the native range input, which is transparent and full-width */}
           <div className="bg-track-bg pointer-events-none absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full">
             <div className="bg-accent h-full rounded-full" style={{ width: `${progressPercent}%` }} />
+            {showMarkers &&
+              chapters.slice(1).map((chapter) => (
+                <div
+                  key={chapter.start}
+                  data-testid="chapter-marker"
+                  className="absolute inset-y-0 w-px"
+                  style={{ left: `${(chapter.start / duration) * 100}%`, backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
+                />
+              ))}
           </div>
           <input
             type="range"
@@ -185,7 +273,21 @@ export default function PlayerPage() {
           <span>{formatTime(state.duration)}</span>
         </p>
 
-        <div className="mt-3 flex w-full items-center justify-center gap-6">
+        <div className="mt-3 flex w-full items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              if (previousTarget !== null) seek(previousTarget)
+            }}
+            disabled={controlsDisabled || previousTarget === null}
+            aria-label={t('ButtonPreviousChapter')}
+            className="text-foreground-muted hover:text-foreground disabled:text-disabled flex items-center transition-colors disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols fill text-3xl" aria-hidden="true">
+              skip_previous
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => jumpBackward()}
@@ -234,6 +336,20 @@ export default function PlayerPage() {
             </span>
             <span className="text-xxs absolute inset-0 flex items-center justify-center pt-1 font-semibold" aria-hidden="true">
               {JUMP_FORWARD_SECONDS}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (nextTarget !== null) seek(nextTarget)
+            }}
+            disabled={controlsDisabled || nextTarget === null}
+            aria-label={t('ButtonNextChapter')}
+            className="text-foreground-muted hover:text-foreground disabled:text-disabled flex items-center transition-colors disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols fill text-3xl" aria-hidden="true">
+              skip_next
             </span>
           </button>
         </div>

@@ -44,6 +44,9 @@ vi.mock('../native/castPlugin', () => ({
   }
 }))
 
+// The manifest the downloaded item carries; tests overwrite it to add chapters.
+const manifest = vi.hoisted(() => ({ json: JSON.stringify({ tracks: [{ trackIndex: 0, path: '/data/b1/1.mp3' }] }) }))
+
 // The item IS downloaded, so play() resolves to the offline branch.
 vi.mock('../downloads/DownloadProvider', () => ({
   useDownloads: () => ({
@@ -53,7 +56,9 @@ vi.mock('../downloads/DownloadProvider', () => ({
         libraryItemId: 'b1',
         serverConnectionId: 'https://books.test',
         folderUri: 'file:///data/b1',
-        manifestJson: JSON.stringify({ tracks: [{ trackIndex: 0, path: '/data/b1/1.mp3' }] }),
+        get manifestJson() {
+          return manifest.json
+        },
         completedAt: 1
       }
     ],
@@ -122,6 +127,7 @@ const serverSession = (currentTime: number) => ({ id: 'srv-session', currentTime
 
 describe('PlayerProvider offline resume', () => {
   beforeEach(() => {
+    manifest.json = JSON.stringify({ tracks: [{ trackIndex: 0, path: '/data/b1/1.mp3' }] })
     window.localStorage.clear()
     for (const mock of Object.values(nativePlugin)) mock.mockReset()
     nativePlugin.load.mockResolvedValue(undefined)
@@ -201,6 +207,33 @@ describe('PlayerProvider offline resume', () => {
       await player.play('b1')
     })
     expect(loadedStartTime()).toBe(0)
+  })
+
+  it('hands the manifest chapters to the native player so its notification skips chapters too', async () => {
+    manifest.json = JSON.stringify({
+      tracks: [{ trackIndex: 0, path: '/data/b1/1.mp3', duration: 3600 }],
+      chapters: [
+        { id: 0, start: 0, end: 1000, title: 'One' },
+        { id: 1, start: 1000, end: 3600, title: 'Two' }
+      ]
+    })
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new Error('offline')) })
+    await act(async () => {
+      await player.play('b1')
+    })
+    const { session } = nativePlugin.load.mock.calls[0][0] as { session: { chapters?: unknown } }
+    expect(session.chapters).toEqual([
+      { id: 0, start: 0, end: 1000, title: 'One' },
+      { id: 1, start: 1000, end: 3600, title: 'Two' }
+    ])
+  })
+
+  it('sends no chapters key when the manifest has none', async () => {
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new Error('offline')) })
+    await act(async () => {
+      await player.play('b1')
+    })
+    expect(nativePlugin.load.mock.calls[0][0].session).not.toHaveProperty('chapters')
   })
 
   it('prefers the local position when it is ahead of a stale server (offline listening)', async () => {

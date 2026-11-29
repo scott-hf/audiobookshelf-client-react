@@ -14,19 +14,20 @@ test('login, browse, stream, discover, acquire, and see the queue update', async
 
   await page.getByLabel('Server address').fill(FAKE_ABS_URL)
   await page.getByLabel('Username').fill('e2e-admin')
-  await page.getByLabel('Password').fill('password')
+  await page.getByLabel('Password', { exact: true }).fill('password')
   await page.getByRole('button', { name: 'Sign in' }).click()
 
   // Browse.
-  await expect(page.getByText('E2E Library')).toBeVisible()
-  await page.getByText('E2E Library').click()
-  await expect(page.getByText('Project Hail Mary')).toBeVisible()
-  await page.getByText('Project Hail Mary').click()
+  // The app opens the only library's home screen directly; the book grid is behind "All books".
+  await page.getByRole('link', { name: 'All books' }).first().click()
+  const bookCard = page.getByRole('button', { name: /^Project Hail Mary/ })
+  await expect(bookCard).toBeVisible()
+  await bookCard.click()
 
   // Item details + stream.
   await expect(page.getByRole('heading', { name: 'Project Hail Mary' })).toBeVisible()
-  await page.getByRole('link', { name: 'Play' }).click()
-  await expect(page.locator('.player-status')).toHaveText('playing', { timeout: 10_000 })
+  await page.getByRole('button', { name: 'Play' }).click()
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 })
 
   // Discover -> acquire. Navigate via in-app history (page.goBack()) + the Discover nav
   // link, NOT page.goto() -- this SPA's session lives only in React memory in a plain

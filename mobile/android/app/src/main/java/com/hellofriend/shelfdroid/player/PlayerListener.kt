@@ -39,8 +39,24 @@ class PlayerListener(private val service: PlayerNotificationService) : Player.Li
      * [isTick] marks a periodic position refresh (see [PlayerNotificationService]'s ticker), which
      * skips the heavier media-session/widget/persistence work an actual state change needs. */
     fun emitSnapshot(player: Player, isTick: Boolean = false) {
-        val positionMs = player.currentPosition
-        val durationMs = if (player.duration == C.TIME_UNSET) 0L else player.duration
+        // ExoPlayer's position/duration are for the CURRENT FILE (window) only; the snapshot
+        // carries whole-book time (what the server and JS use), via the service's track timeline.
+        val windowDurationMs = if (player.duration == C.TIME_UNSET) 0L else player.duration
+        val timeline = service.currentTimeline()
+        val positionMs: Long
+        val durationMs: Long
+        if (timeline.trackCount > 1) {
+            positionMs = timeline.toGlobal(player.currentMediaItemIndex, player.currentPosition)
+            val totalMs = timeline.totalDurationMs
+            durationMs = when {
+                totalMs <= 0 -> windowDurationMs // nothing known about the tracks: as before
+                timeline.hasUnknownDuration -> maxOf(totalMs, positionMs) // total is a lower bound
+                else -> totalMs
+            }
+        } else {
+            positionMs = player.currentPosition
+            durationMs = windowDurationMs
+        }
         val rate = player.playbackParameters.speed
         val playWhenReady = player.playWhenReady
 
