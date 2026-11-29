@@ -36,10 +36,6 @@ const SLEEP_TIMER_MINUTES = [5, 10, 15, 30, 45, 60, 90]
 const JUMP_BACK_SECONDS = 10
 const JUMP_FORWARD_SECONDS = 30
 
-/** Above this many chapters the seek-bar ticks would sit a pixel or two apart on a phone and read as
- * a solid smear, so they are left out (the chapter label and list still work). */
-const MAX_CHAPTER_MARKERS = 120
-
 const STATUS_LABEL_KEYS: Record<PlayerStatus, TranslationKey> = {
   idle: 'MessagePlayerStatusIdle',
   loading: 'MessagePlayerStatusLoading',
@@ -127,7 +123,6 @@ export default function PlayerPage() {
   const showRetry = state.status === 'error'
   const statusLabel = stalled && state.status === 'buffering' ? t('MessagePlayerStalled') : t(STATUS_LABEL_KEYS[state.status])
   const duration = state.duration || 0
-  const progressPercent = duration > 0 ? (Math.min(state.currentTime, duration) / duration) * 100 : 0
   // The live server item wins when reachable; otherwise a downloaded book falls back to the
   // metadata and cover its manifest captured at download time.
   const offline = parseLocalManifest(localItems.find((entry) => entry.libraryItemId === itemId))
@@ -144,7 +139,17 @@ export default function PlayerPage() {
   const chapterTitle = (index: number) => chapters[index].title || t('LabelMobilePlayerTrackTitle', { 0: index + 1 })
   const previousTarget = previousChapterTarget(chapters, state.currentTime)
   const nextTarget = nextChapterTarget(chapters, state.currentTime)
-  const showMarkers = duration > 0 && chapters.length > 1 && chapters.length <= MAX_CHAPTER_MARKERS
+
+  // The seek bar spans the CHAPTER being played, not the whole book: across a 14-hour book the thumb
+  // crawls and a drag of a few pixels throws you minutes off, so dragging was useless for the one
+  // thing it is for -- moving about inside what you are listening to. Chapter boundaries are reached
+  // with the previous/next buttons and the chapter list instead; the whole-book position is still
+  // read out under the bar. A book with no chapters has nothing to scope to and keeps the full span.
+  // `seek()` is still given whole-book seconds -- the input's own min/max are absolute.
+  const scopeStart = currentChapter ? currentChapter.start : 0
+  const scopeEnd = currentChapter ? Math.max(scopeStart, duration > 0 ? Math.min(currentChapter.end, duration) : currentChapter.end) : duration
+  const scopedPosition = Math.min(Math.max(state.currentTime, scopeStart), scopeEnd)
+  const progressPercent = scopeEnd > scopeStart ? ((scopedPosition - scopeStart) / (scopeEnd - scopeStart)) * 100 : 0
 
   const chooseSleepTimer = (minutes: number | null) => {
     setSleepMinutes(minutes)
@@ -240,22 +245,13 @@ export default function PlayerPage() {
           {/* Visual track sits behind the native range input, which is transparent and full-width */}
           <div className="bg-track-bg pointer-events-none absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full">
             <div className="bg-accent h-full rounded-full" style={{ width: `${progressPercent}%` }} />
-            {showMarkers &&
-              chapters.slice(1).map((chapter) => (
-                <div
-                  key={chapter.start}
-                  data-testid="chapter-marker"
-                  className="absolute inset-y-0 w-px"
-                  style={{ left: `${(chapter.start / duration) * 100}%`, backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
-                />
-              ))}
           </div>
           <input
             type="range"
             aria-label="Seek"
-            min={0}
-            max={duration}
-            value={Math.min(state.currentTime, duration)}
+            min={scopeStart}
+            max={scopeEnd}
+            value={scopedPosition}
             onChange={(event) => seek(Number(event.target.value))}
             disabled={controlsDisabled}
             className={mergeClasses(
@@ -268,9 +264,16 @@ export default function PlayerPage() {
             )}
           />
         </div>
+        {/* Left and right belong to the bar above them, so they are chapter-relative whenever it is;
+            the whole-book clock moves to the middle rather than being dropped. */}
         <p className="text-foreground-subdued mt-1 flex justify-between text-xs tabular-nums">
-          <span>{formatTime(state.currentTime)}</span>
-          <span>{formatTime(state.duration)}</span>
+          <span data-testid="player-chapter-elapsed">{formatTime(scopedPosition - scopeStart)}</span>
+          {currentChapter && (
+            <span data-testid="player-book-time">
+              {formatTime(state.currentTime)} / {formatTime(duration)}
+            </span>
+          )}
+          <span data-testid="player-chapter-remaining">{currentChapter ? `-${formatTime(scopeEnd - scopedPosition)}` : formatTime(state.duration)}</span>
         </p>
 
         <div className="mt-3 flex w-full items-center justify-center gap-4">

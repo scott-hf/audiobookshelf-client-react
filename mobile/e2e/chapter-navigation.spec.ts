@@ -3,8 +3,8 @@ import { expect, test, type Page } from '@playwright/test'
 const FAKE_ABS_URL = `http://127.0.0.1:${process.env.FAKE_ABS_PORT || '4545'}`
 
 /**
- * Exercises the player's previous/next chapter buttons, chapter toggle + list and seek-bar chapter
- * markers against the fixture books in e2e/support/fakeAbsServer.mjs:
+ * Exercises the player's previous/next chapter buttons, chapter toggle + list and the chapter-scoped
+ * seek bar against the fixture books in e2e/support/fakeAbsServer.mjs:
  *
  *  - "The Chaptered Voyage" (abs_e2e_chaptered): one 840 s file, 8 embedded chapters starting at
  *    0 / 90 / 200 / 300 / 420 / 540 / 660 / 750.
@@ -27,6 +27,10 @@ const CHAPTERS = [
   { title: 'Chapter 6: Homecoming', start: 660 },
   { title: 'Epilogue', start: 750 }
 ]
+
+/** "The Chaptered Voyage" is 14 minutes; "Three Part Harmony" is 240 + 180 + 330 s. */
+const CHAPTERED_DURATION = 840
+const MULTIFILE_DURATION = 750
 
 /** Same format as the page's formatTime(). */
 function clock(seconds: number): string {
@@ -61,17 +65,32 @@ function controls(page: Page) {
     previous: dock.getByRole('button', { name: 'Previous Chapter' }),
     next: dock.getByRole('button', { name: 'Next Chapter' }),
     seekBar: dock.getByRole('slider', { name: 'Seek' }),
-    /** The elapsed-time readout (the first of the two clocks under the seek bar). */
-    elapsed: dock.locator('p:has(> span) > span').first(),
-    /** The total-duration readout (the second clock under the seek bar). */
-    total: dock.locator('p:has(> span) > span').nth(1),
+    /** Position within the current chapter (left of the bar, which spans that chapter). */
+    chapterElapsed: page.getByTestId('player-chapter-elapsed'),
+    /** What is left of the current chapter (right of the bar). */
+    chapterRemaining: page.getByTestId('player-chapter-remaining'),
+    /** Whole-book "position / duration" (in the middle, under the bar). */
+    bookTime: page.getByTestId('player-book-time'),
     list: page.locator('#player-chapter-list')
   }
 }
 
-/** Sets the position through the Seek range input; React's onChange listens for its input event. */
-async function seekTo(page: Page, seconds: number) {
-  await controls(page).seekBar.fill(String(seconds))
+/** Whole-book position, read from the middle clock -- the two beside the bar are chapter-relative. */
+async function expectPosition(page: Page, seconds: number, bookDuration: number) {
+  await expect(controls(page).bookTime).toHaveText(`${clock(seconds)} / ${clock(bookDuration)}`)
+}
+
+/**
+ * Moves to an absolute whole-book position. The seek bar only spans the chapter being played, so
+ * getting anywhere else means jumping to its chapter from the list first; the input itself still
+ * takes absolute seconds. React's onChange listens for the input event `fill` dispatches.
+ */
+async function seekTo(page: Page, chapterTitle: string, seconds: number) {
+  const { toggle, list, seekBar } = controls(page)
+  await toggle.click()
+  await list.getByRole('button').filter({ hasText: chapterTitle }).click()
+  await expect(list).toHaveCount(0)
+  await seekBar.fill(String(seconds))
 }
 
 test.describe('chaptered book (abs_e2e_chaptered)', () => {
@@ -104,14 +123,14 @@ test.describe('chaptered book (abs_e2e_chaptered)', () => {
     // The marker follows the position: from inside chapter 5 it is the fifth row.
     await toggle.click() // close
     await expect(list).toHaveCount(0)
-    await seekTo(page, 450)
+    await seekTo(page, 'Chapter 4: Landfall', 450)
     await toggle.click()
     await expect(list.locator('[aria-current="true"]')).toContainText('Chapter 4: Landfall')
     await expect(list.getByRole('button').nth(4)).toHaveAttribute('aria-current', 'true')
   })
 
   test('tapping a chapter in the list seeks to its start and closes the list', async ({ page }) => {
-    const { toggle, list, elapsed } = controls(page)
+    const { toggle, list, chapterElapsed } = controls(page)
     await toggle.click()
     await list.getByRole('button').filter({ hasText: 'Chapter 3: The Storm' }).click()
 
@@ -119,68 +138,85 @@ test.describe('chaptered book (abs_e2e_chaptered)', () => {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await expect(toggle).toContainText('Chapter 3: The Storm')
     await expect(toggle).toContainText('4 of 8')
-    await expect(elapsed).toHaveText(clock(300)) // 5:00
+    await expectPosition(page, 300, CHAPTERED_DURATION) // 5:00 of 14:00
+    await expect(chapterElapsed).toHaveText(clock(0)) // at the chapter's own start
+  })
+
+  test('the seek bar spans the chapter being played, not the whole book', async ({ page }) => {
+    const { toggle, list, seekBar, chapterElapsed, chapterRemaining } = controls(page)
+
+    // "Opening Credits" is 0-90, so that is the whole bar -- not 0-840.
+    await expect(seekBar).toHaveAttribute('min', '0')
+    await expect(seekBar).toHaveAttribute('max', '90')
+    await expectPosition(page, 0, CHAPTERED_DURATION)
+
+    await toggle.click()
+    await list.getByRole('button').filter({ hasText: 'Chapter 3: The Storm' }).click()
+    await expect(seekBar).toHaveAttribute('min', '300')
+    await expect(seekBar).toHaveAttribute('max', '420')
+
+    // The bar's own clocks are chapter-relative; the whole-book one still reads 5:30.
+    await seekBar.fill('330')
+    await expect(chapterElapsed).toHaveText(clock(30))
+    await expect(chapterRemaining).toHaveText(`-${clock(90)}`)
+    await expectPosition(page, 330, CHAPTERED_DURATION)
   })
 
   test('Next Chapter advances to the next chapter start; disabled in the last chapter', async ({ page }) => {
-    const { toggle, next, elapsed } = controls(page)
+    const { toggle, next } = controls(page)
     await expect(next).toBeEnabled()
 
     await next.click()
     await expect(toggle).toContainText('Chapter 1: The Departure')
     await expect(toggle).toContainText('2 of 8')
-    await expect(elapsed).toHaveText(clock(90))
+    await expectPosition(page, 90, CHAPTERED_DURATION)
 
     await next.click()
     await expect(toggle).toContainText('Chapter 2: Open Water')
-    await expect(elapsed).toHaveText(clock(200))
+    await expectPosition(page, 200, CHAPTERED_DURATION)
 
     // Mid-chapter, Next still goes to the following chapter's start.
-    await seekTo(page, 350)
+    await seekTo(page, 'Chapter 3: The Storm', 350)
     await next.click()
     await expect(toggle).toContainText('Chapter 4: Landfall')
-    await expect(elapsed).toHaveText(clock(420))
+    await expectPosition(page, 420, CHAPTERED_DURATION)
 
     // Last chapter: nothing to advance to.
-    await seekTo(page, 760)
+    await seekTo(page, 'Epilogue', 760)
     await expect(toggle).toContainText('Epilogue')
     await expect(toggle).toContainText('8 of 8')
     await expect(next).toBeDisabled()
   })
 
   test('Previous Chapter restarts the chapter after 3 s, otherwise goes to the previous chapter', async ({ page }) => {
-    const { toggle, previous, elapsed } = controls(page)
+    const { toggle, previous } = controls(page)
 
     // 30 s into "Chapter 3: The Storm" (starts 300): restart it.
-    await seekTo(page, 330)
+    await seekTo(page, 'Chapter 3: The Storm', 330)
     await expect(toggle).toContainText('Chapter 3: The Storm')
     await previous.click()
     await expect(toggle).toContainText('Chapter 3: The Storm')
-    await expect(elapsed).toHaveText(clock(300))
+    await expectPosition(page, 300, CHAPTERED_DURATION)
 
     // 1 s into it (within 3 s of the start): go to the previous chapter.
-    await seekTo(page, 301)
-    await expect(elapsed).toHaveText(clock(301))
+    await seekTo(page, 'Chapter 3: The Storm', 301)
+    await expectPosition(page, 301, CHAPTERED_DURATION)
     await previous.click()
     await expect(toggle).toContainText('Chapter 2: Open Water')
     await expect(toggle).toContainText('3 of 8')
-    await expect(elapsed).toHaveText(clock(200))
+    await expectPosition(page, 200, CHAPTERED_DURATION)
 
     // Exactly at a chapter start also counts as within 3 s.
     await previous.click()
     await expect(toggle).toContainText('Chapter 1: The Departure')
-    await expect(elapsed).toHaveText(clock(90))
+    await expectPosition(page, 90, CHAPTERED_DURATION)
 
     // In the first chapter there is no earlier one: it restarts.
-    await seekTo(page, 40)
+    await seekTo(page, 'Opening Credits', 40)
     await expect(toggle).toContainText('Opening Credits')
     await previous.click()
     await expect(toggle).toContainText('Opening Credits')
-    await expect(elapsed).toHaveText(clock(0))
-  })
-
-  test('renders 7 chapter markers on the seek bar (none for the first chapter)', async ({ page }) => {
-    await expect(page.getByTestId('chapter-marker')).toHaveCount(7)
+    await expectPosition(page, 0, CHAPTERED_DURATION)
   })
 })
 
@@ -205,36 +241,44 @@ test.describe('multi-file book without chapters (abs_e2e_multifile)', () => {
   })
 
   test('the whole book is one timeline: the duration is the sum of the three files', async ({ page }) => {
+    const { toggle, list, seekBar, bookTime } = controls(page)
     // 240 + 180 + 330 = 750 s. The HTML audio adapter used to load only the first file, so this
     // read 4:00 and nothing past 240 s was reachable (see htmlAudioPlayer's trackTimeline).
-    await expect(controls(page).total).toHaveText(clock(750)) // 12:30
-    await expect(controls(page).seekBar).toHaveAttribute('max', '750')
+    await expect(bookTime).toHaveText(`${clock(0)} / ${clock(MULTIFILE_DURATION)}`) // 12:30
+    // The bar itself spans the track being played -- here the first file, 0-240.
+    await expect(seekBar).toHaveAttribute('max', '240')
+
+    // The last file still ends at the book's end, which is what proves the one timeline.
+    await toggle.click()
+    await list.getByRole('button').filter({ hasText: 'Track 3' }).click()
+    await expect(seekBar).toHaveAttribute('min', '420')
+    await expect(seekBar).toHaveAttribute('max', String(MULTIFILE_DURATION))
   })
 
   test('Next from the start goes to 240; Previous from just past the third file start goes back to 240', async ({ page }) => {
-    const { toggle, previous, next, elapsed } = controls(page)
+    const { toggle, previous, next } = controls(page)
 
     await next.click()
     await expect(toggle).toContainText('Track 2')
     await expect(toggle).toContainText('2 of 3')
-    await expect(elapsed).toHaveText(clock(240))
+    await expectPosition(page, 240, MULTIFILE_DURATION)
 
     await next.click()
     await expect(toggle).toContainText('Track 3')
     await expect(toggle).toContainText('3 of 3')
-    await expect(elapsed).toHaveText(clock(420))
+    await expectPosition(page, 420, MULTIFILE_DURATION)
     await expect(next).toBeDisabled()
 
     // Just past the third file's start (within the 3 s restart window), so Previous goes back a
-    // whole track rather than restarting Track 3. Only reachable now that the seek bar spans the
-    // whole book instead of stopping at the first file's 240 s.
-    await seekTo(page, 421)
+    // whole track rather than restarting Track 3. Only reachable now that the player runs the
+    // files as one timeline instead of stopping at the first file's 240 s.
+    await seekTo(page, 'Track 3', 421)
     await expect(toggle).toContainText('Track 3')
-    await expect(elapsed).toHaveText(clock(421))
+    await expectPosition(page, 421, MULTIFILE_DURATION)
 
     await previous.click()
     await expect(toggle).toContainText('Track 2')
     await expect(toggle).toContainText('2 of 3')
-    await expect(elapsed).toHaveText(clock(240))
+    await expectPosition(page, 240, MULTIFILE_DURATION)
   })
 })

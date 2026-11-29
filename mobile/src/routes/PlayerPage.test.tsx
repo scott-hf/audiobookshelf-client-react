@@ -479,8 +479,50 @@ describe('PlayerPage chapters and previous/next track', () => {
     const toggle = await screen.findByTestId('player-chapter-toggle')
     expect(toggle).toHaveTextContent('An Unexpected Party')
     expect(toggle).toHaveTextContent('2 of 3')
-    // One tick per chapter boundary (not one at 0:00).
-    expect(screen.getAllByTestId('chapter-marker')).toHaveLength(2)
+  })
+
+  it('scopes the seek bar and its two clocks to the chapter being played', async () => {
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    // 700 s of the book = 100 s into "An Unexpected Party" (600-1800), 1100 s left of it.
+    emit({ state: 'playing', currentTime: 700, duration: 3600, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+
+    const seekBar = screen.getByRole('slider', { name: 'Seek' })
+    expect(seekBar).toHaveAttribute('min', '600')
+    expect(seekBar).toHaveAttribute('max', '1800')
+    expect(seekBar).toHaveValue('700')
+    expect(screen.getByTestId('player-chapter-elapsed')).toHaveTextContent('1:40')
+    expect(screen.getByTestId('player-chapter-remaining')).toHaveTextContent('-18:20')
+    // The whole-book position is still on screen, in the middle.
+    expect(screen.getByTestId('player-book-time')).toHaveTextContent('11:40 / 1:00:00')
+  })
+
+  it('rescopes the bar when the chapter changes', async () => {
+    renderPlayer(undefined, chapteredItem())
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, duration: 3600, playWhenReady: true })
+    await screen.findByTestId('player-chapter-toggle')
+
+    emit({ state: 'playing', currentTime: 1900, duration: 3600, playWhenReady: true })
+    const seekBar = screen.getByRole('slider', { name: 'Seek' })
+    expect(seekBar).toHaveAttribute('min', '1800')
+    expect(seekBar).toHaveAttribute('max', '3600')
+    expect(screen.getByTestId('player-chapter-elapsed')).toHaveTextContent('1:40')
+  })
+
+  it('spans the whole book when there are no chapters to scope to', async () => {
+    renderPlayer(undefined, chapteredItem([]))
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 700, duration: 3600, playWhenReady: true })
+    await screen.findByRole('heading', { name: 'The Hobbit' })
+
+    const seekBar = screen.getByRole('slider', { name: 'Seek' })
+    expect(seekBar).toHaveAttribute('min', '0')
+    expect(seekBar).toHaveAttribute('max', '3600')
+    expect(screen.getByTestId('player-chapter-elapsed')).toHaveTextContent('11:40')
+    expect(screen.getByTestId('player-chapter-remaining')).toHaveTextContent('1:00:00')
+    expect(screen.queryByTestId('player-book-time')).not.toBeInTheDocument()
   })
 
   it('next track skips to the start of the next chapter', async () => {
@@ -568,32 +610,27 @@ describe('PlayerPage chapters and previous/next track', () => {
     expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
   })
 
-  it('draws a tick per chapter boundary up to 120 chapters, and none above that', async () => {
-    const manyChapters = (count: number) =>
-      Array.from({ length: count }, (_, index) => ({ id: index, start: index * 10, end: (index + 1) * 10, title: `Ch ${index + 1}` }))
+  it('keeps a many-chaptered book scoped to the short chapter it is in', async () => {
+    const manyChapters = Array.from({ length: 121 }, (_, index) => ({ id: index, start: index * 10, end: (index + 1) * 10, title: `Ch ${index + 1}` }))
 
-    const atLimit = renderPlayer(undefined, chapteredItem(manyChapters(120)))
-    await settleLoaded()
-    emit({ state: 'playing', currentTime: 5, duration: 1200, playWhenReady: true })
-    await screen.findByTestId('player-chapter-toggle')
-    expect(screen.getAllByTestId('chapter-marker')).toHaveLength(119)
-    atLimit.unmount()
-
-    nativePlugin.addListener.mockClear()
-    renderPlayer(undefined, chapteredItem(manyChapters(121)))
+    renderPlayer(undefined, chapteredItem(manyChapters))
     await settleLoaded()
     emit({ state: 'playing', currentTime: 5, duration: 1210, playWhenReady: true })
-    // The label and list still work; only the seek-bar ticks are left out.
     expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('1 of 121')
-    expect(screen.queryAllByTestId('chapter-marker')).toHaveLength(0)
+
+    // 10 s of bar instead of 1210: the whole point of scoping -- on the full span these chapters
+    // were a pixel apart.
+    const seekBar = screen.getByRole('slider', { name: 'Seek' })
+    expect(seekBar).toHaveAttribute('min', '0')
+    expect(seekBar).toHaveAttribute('max', '10')
   })
 
-  it('draws no ticks for a single chapter', async () => {
+  it('scopes to the one chapter when a single chapter covers the book', async () => {
     renderPlayer(undefined, chapteredItem([{ id: 0, start: 0, end: 3600, title: 'Whole Book' }]))
     await settleLoaded()
     emit({ state: 'playing', currentTime: 700, playWhenReady: true })
     expect(await screen.findByTestId('player-chapter-toggle')).toHaveTextContent('1 of 1')
-    expect(screen.queryAllByTestId('chapter-marker')).toHaveLength(0)
+    expect(screen.getByRole('slider', { name: 'Seek' })).toHaveAttribute('max', '3600')
     expect(screen.getByRole('button', { name: 'Next Chapter' })).toBeDisabled()
   })
 
