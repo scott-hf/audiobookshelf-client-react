@@ -271,10 +271,16 @@ class PlayerNotificationService : Service() {
         val stored = stateStore.load() ?: return
         val recovered = PlaybackStateStore.sessionFromJson(stored.sessionJson)
         currentSession = recovered
-        // So the recoverable notification has a title; no cover is fetched here, as there is no
-        // access token yet (JS re-supplies everything with the next load()).
+        // Title/author and the chapters they are read against, both persisted with the snapshot.
+        // No cover is fetched: there is no access token until JS re-supplies one with load(), and
+        // `coverUrlFor` declines an http cover without it rather than starting a doomed request.
         sessionMetadata = recovered.metadata
+        sessionChapters = recovered.chapters
         lastSnapshot = PlayerSnapshot(PlayerStatus.PAUSED, stored.positionMs, lastSnapshot.durationMs, stored.rate)
+        // Publish it now. Nothing else will until the next load(): with no media source there are
+        // no player events, so without this the session a lock screen or Bluetooth head unit finds
+        // during the recovery window reports `metadata: null`, exactly as before this feature.
+        updateNowPlaying()
     }
 
     private fun createNotificationChannel(): String {
@@ -390,10 +396,13 @@ class PlayerNotificationService : Service() {
         updateNowPlaying()
     }
 
-    /** Whole-book position right now, or the last snapshot's before [initializePlayer] has run.
-     * Main thread only (reads the player through [currentChapters]). */
+    /** Whole-book position right now. Falls back to the last snapshot's before [initializePlayer]
+     * has run AND while the player holds no media: a recovered session has a real position but an
+     * empty player, whose `currentPosition` of 0 would name the first chapter wherever the user
+     * actually stopped. Main thread only (reads the player through [currentChapters]). */
     private fun nowPlaying(): NowPlayingInfo {
-        val positionMs = if (::player.isInitialized) globalPositionMs() else lastSnapshot.currentTimeMs
+        val hasMedia = ::player.isInitialized && player.mediaItemCount > 0
+        val positionMs = if (hasMedia) globalPositionMs() else lastSnapshot.currentTimeMs
         return NowPlaying.describe(sessionMetadata, currentChapters(), positionMs, lastSnapshot.durationMs)
     }
 

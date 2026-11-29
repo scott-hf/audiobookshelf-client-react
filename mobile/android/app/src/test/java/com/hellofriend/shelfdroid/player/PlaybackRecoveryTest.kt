@@ -2,6 +2,8 @@ package com.hellofriend.shelfdroid.player
 
 import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
+import com.hellofriend.shelfdroid.data.SessionChapter
+import com.hellofriend.shelfdroid.data.SessionMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -112,6 +114,62 @@ class PlaybackRecoveryTest {
         assertFalse(recovered.shouldResume)
         assertEquals("https://books.test", recovered.serverUrlFingerprint)
         val restored = PlaybackStateStore.sessionFromJson(recovered.sessionJson)
+        assertEquals("session-1", restored.id)
+        assertEquals(1, restored.audioTracks.size)
+    }
+
+    /** Without the chapters the recovery window has no way to name where the user stopped:
+     * `ChapterNavigator` cannot rebuild them, and its per-file fallback needs a timeline that only
+     * a real `load()` produces. */
+    @Test
+    fun theChaptersSurviveTheRoundTripSoARecoveredSessionCanNameItsChapter() {
+        val chaptered = session.copy(
+            chapters = listOf(
+                SessionChapter(0.0, 90.0, "Opening Credits"),
+                SessionChapter(90.0, 200.0, "Chapter 1: The Departure"),
+                SessionChapter(200.0, 300.0, "")
+            )
+        )
+
+        val restored = PlaybackStateStore.sessionFromJson(PlaybackStateStore.sessionToJson(chaptered))
+
+        assertEquals(3, restored.chapters.size)
+        assertEquals(90.0, restored.chapters[1].start, 0.0)
+        assertEquals(200.0, restored.chapters[1].end, 0.0)
+        assertEquals("Chapter 1: The Departure", restored.chapters[1].title)
+        assertEquals("an untitled chapter stays untitled rather than vanishing", "", restored.chapters[2].title)
+    }
+
+    /** What the restored chapters are actually for: the chapter shown on the notification and lock
+     * screen during the recovery window, read at the position the snapshot was stored at. */
+    @Test
+    fun aRecoveredSessionNamesTheChapterItsStoredPositionFallsIn() {
+        val chapters = listOf(
+            SessionChapter(0.0, 90.0, "Opening Credits"),
+            SessionChapter(90.0, 200.0, "Chapter 1: The Departure"),
+            SessionChapter(200.0, 300.0, "Chapter 2: Open Water")
+        )
+        val stored = PlaybackStateStore.sessionToJson(
+            session.copy(chapters = chapters, metadata = SessionMetadata(title = "The Chaptered Voyage", author = "Test Author"))
+        )
+        val restored = PlaybackStateStore.sessionFromJson(stored)
+
+        val navigator = ChapterNavigator.resolve(restored.chapters, TrackTimeline(emptyList()))
+        val info = NowPlaying.describe(restored.metadata, navigator, positionMs = 240_000, durationMs = 300_000)
+
+        assertEquals("Chapter 2: Open Water", info.chapterTitle)
+        assertEquals("The Chaptered Voyage", info.bookTitle)
+        assertEquals(2, info.chapterIndex)
+    }
+
+    /** A snapshot written before chapters were persisted must still load, just without them. */
+    @Test
+    fun stateFromAnOlderBuildWithNoChaptersStillRecovers() {
+        val legacy = """{"id":"session-1","currentTime":12.5,"audioTracks":[{"index":0,"contentUrl":"/f1","duration":3600.0}]}"""
+
+        val restored = PlaybackStateStore.sessionFromJson(legacy)
+
+        assertTrue(restored.chapters.isEmpty())
         assertEquals("session-1", restored.id)
         assertEquals(1, restored.audioTracks.size)
     }

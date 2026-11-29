@@ -141,6 +141,18 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
                 tracks.put(t)
             }
             obj.put("audioTracks", tracks)
+            // Persisted so a recovered session can still name the chapter the user stopped in --
+            // `ChapterNavigator` cannot rebuild them, and the per-file fallback needs a timeline
+            // that only a real `load()` produces.
+            val chapters = JSONArray()
+            session.chapters.forEach { chapter ->
+                val c = JSONObject()
+                c.put("start", chapter.start)
+                c.put("end", chapter.end)
+                c.put("title", chapter.title)
+                chapters.put(c)
+            }
+            obj.put("chapters", chapters)
             return obj.toString()
         }
 
@@ -159,7 +171,16 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
                 narrator = meta.optString("narrator", ""),
                 coverUrl = meta.optString("coverUrl", "")
             )
-            return PlaybackSession(id = obj.getString("id"), currentTime = obj.getDouble("currentTime"), audioTracks = tracks, metadata = metadata)
+            // Same tolerance as `metadata`: state written by an older build simply has none. The
+            // parser is shared with the Capacitor `load` path, so the two stay in step.
+            val chapters = ChapterNavigator.parseSessionChapters(obj.optJSONArray("chapters"))
+            return PlaybackSession(
+                id = obj.getString("id"),
+                currentTime = obj.getDouble("currentTime"),
+                audioTracks = tracks,
+                chapters = chapters,
+                metadata = metadata
+            )
         }
     }
 }
