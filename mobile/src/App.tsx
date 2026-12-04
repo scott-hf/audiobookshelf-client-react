@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-route
 import { AuthProvider, useAuth } from './auth/AuthProvider'
 import AppTabBar from './components/AppTabBar'
 import LoadingView from './components/LoadingView'
+import NowPlayingBanner from './components/NowPlayingBanner'
 import { AcquisitionProvider } from './contexts/AcquisitionContext'
 import { DownloadProvider } from './downloads/DownloadProvider'
 import { routeFromDeepLink } from './navigation/deepLinks'
@@ -92,6 +93,7 @@ function AuthenticatedApp() {
               <Route path="*" element={<Navigate to="/libraries" replace />} />
             </Routes>
               </div>
+              <NowPlayingBanner />
               {/* WI-1496 t900 Task 5 follow-up: SettingsPage/SettingsProvider existed but were
                   never reachable from the app shell -- reachable here via the tab bar so the
                   settings feature the parity audit documents as "implemented" is navigable. */}

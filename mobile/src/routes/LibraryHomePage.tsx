@@ -90,7 +90,11 @@ export default function LibraryHomePage() {
               const firstBook = series.books?.[0]
               return (
                 <ShelfRailItem key={series.id}>
-                  <SeriesCard series={series} coverUrl={firstBook ? client.authorizedStreamUrl(`/api/items/${encodeURIComponent(firstBook.id)}/cover`) : null} />
+                  <SeriesCard
+                    name={series.name}
+                    bookCount={series.books?.length ?? 0}
+                    coverUrl={firstBook ? client.authorizedStreamUrl(`/api/items/${encodeURIComponent(firstBook.id)}/cover`) : null}
+                  />
                 </ShelfRailItem>
               )
             })}

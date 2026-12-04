@@ -2,15 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { mergeClasses } from '@/lib/merge-classes'
-import { useAuth } from '../auth/AuthProvider'
 import BookCover from '../components/BookCover'
 import { chapterIndexAt, nextChapterTarget, previousChapterTarget, resolveChapters } from '../player/chapters'
 import type { PlayerStatus } from '../player/playerTypes'
-import { useDownloads } from '../downloads/DownloadProvider'
-import { localCoverSrc, parseLocalManifest } from '../player/offlineSource'
 import { usePlayer } from '../player/PlayerProvider'
+import { useNowPlayingMeta } from '../player/useNowPlayingMeta'
 import type { TranslationKey } from '../types/translations'
-import type { AbsLibraryItem } from '../types/abs'
 
 function formatTime(seconds: number): string {
   const total = Math.max(0, Math.round(seconds))
@@ -48,11 +45,9 @@ const STATUS_LABEL_KEYS: Record<PlayerStatus, TranslationKey> = {
 
 export default function PlayerPage() {
   const { itemId } = useParams<{ itemId: string }>()
-  const { client } = useAuth()
   const t = useTypeSafeTranslations()
   const { state, stalled, rate, play, pause, resume, seek, setRate, jumpForward, jumpBackward, setSleepTimer } = usePlayer()
-  const { localItems } = useDownloads()
-  const [item, setItem] = useState<AbsLibraryItem | null>(null)
+  const { item, offline, title, authorName, coverUrl } = useNowPlayingMeta(itemId)
   // `null` = no timer running. The native side is the clock; this is only what the user picked,
   // so the label can name it. There is no remaining-time feed from the player yet, which is why
   // the button shows the chosen duration rather than a countdown.
@@ -90,26 +85,10 @@ export default function PlayerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId])
 
-  // Cover/title are presentation only -- the offline route (/downloads/:itemId/play) may have no
-  // reachable server, so a failed lookup silently degrades to the downloaded manifest's metadata
-  // (or the id-less fallback cover when the book is not downloaded).
+  // A new item should not open on the previous item's chapter list.
   useEffect(() => {
-    if (!itemId) return
-    let cancelled = false
-    setItem(null)
     setChaptersOpen(false)
-    client
-      .getLibraryItem(itemId)
-      .then((result) => {
-        if (!cancelled) setItem(result)
-      })
-      .catch(() => {
-        /* offline or unreachable -- fallback cover is rendered instead */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [client, itemId])
+  }, [itemId])
 
   if (!itemId) return null
 
@@ -123,12 +102,6 @@ export default function PlayerPage() {
   const showRetry = state.status === 'error'
   const statusLabel = stalled && state.status === 'buffering' ? t('MessagePlayerStalled') : t(STATUS_LABEL_KEYS[state.status])
   const duration = state.duration || 0
-  // The live server item wins when reachable; otherwise a downloaded book falls back to the
-  // metadata and cover its manifest captured at download time.
-  const offline = parseLocalManifest(localItems.find((entry) => entry.libraryItemId === itemId))
-  const title = item?.media.metadata.title ?? offline?.title
-  const authorName = item?.media.metadata.authorName ?? offline?.author
-  const coverUrl = item ? client.authorizedStreamUrl(`/api/items/${encodeURIComponent(itemId)}/cover`) : localCoverSrc(offline?.coverPath)
 
   // Chapters come from the same place as the title: the live item, else the download manifest.
   // "Previous/next track" means previous/next chapter -- see player/chapters.ts for why, and for

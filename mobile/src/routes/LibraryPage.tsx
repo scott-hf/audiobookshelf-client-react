@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthProvider'
 import BookCard from '../components/BookCard'
 import LibraryFilterSheet from '../components/LibraryFilterSheet'
 import LoadingView from '../components/LoadingView'
+import SeriesCard from '../components/SeriesCard'
 import Btn from '../components/ui/Btn'
 import PageMessage from '../components/ui/PageMessage'
 import { useDownloads } from '../downloads/DownloadProvider'
@@ -11,7 +12,7 @@ import { useLibraryFilterData } from '../hooks/useLibraryFilterData'
 import { useLibraryItems } from '../hooks/useLibraryItems'
 import { useTypeSafeTranslations } from '../hooks/useTypeSafeTranslations'
 import { parseFilter } from '../lib/filterUtils'
-import { DEFAULT_LIBRARY_QUERY, describeActiveFilter, parseLibraryQuery, toSearchParams, type LibraryQuery } from '../lib/libraryQuery'
+import { DEFAULT_LIBRARY_QUERY, describeActiveFilter, libraryFilterPath, parseLibraryQuery, toSearchParams, type LibraryQuery } from '../lib/libraryQuery'
 import { useUserProgress } from '../progress/UserProgressProvider'
 
 const chipClass = 'bg-primary border-border text-foreground flex min-h-9 items-center gap-1 rounded-full border ps-3 pe-1.5 text-sm'
@@ -33,12 +34,13 @@ export default function LibraryPage() {
   // `replace`: tweaking filters shouldn't stack history entries -- back should leave the list.
   const updateQuery = (next: LibraryQuery) => setSearchParams(toSearchParams(next), { replace: true })
 
-  // `collapseseries` is not requested here: the server silently drops it whenever `filter` is set,
-  // so a collapse toggle would work only some of the time.
+  // Requested only when unfiltered: the server silently drops `collapseseries` whenever `filter`
+  // is set (see absClient.buildLibraryItemsQuery), so sending it under a filter would be a no-op.
   const { items, total, status, hasMore, loadingMore, loadMoreFailed, loadMore } = useLibraryItems(libraryId, {
     sort: query.sort,
     desc: query.desc,
-    filter: query.filter ?? undefined
+    filter: query.filter ?? undefined,
+    collapseseries: !query.filter
   })
 
   // An author/series chip needs a name; the book page passes one in the URL, but a hand-typed or
@@ -158,15 +160,31 @@ export default function LibraryPage() {
         <>
           {visibleItems.length === 0 && !scanning && <PageMessage message={t('MessageMobileNoDownloadedMatches')} />}
           <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4">
-            {visibleItems.map((item) => (
-              <BookCard
-                key={item.id}
-                item={item}
-                progress={getProgress(item.id)}
-                coverUrl={client.authorizedStreamUrl(`/api/items/${encodeURIComponent(item.id)}/cover`)}
-                onSelect={(selected) => navigate(`${libraryPath}/item/${encodeURIComponent(selected.id)}`)}
-              />
-            ))}
+            {visibleItems.map((item) => {
+              // A collapsed-series row's `id`/`media` are the FIRST BOOK's -- only `collapsedSeries`
+              // tells the two apart, so it has to be checked before anything else about the item.
+              const { collapsedSeries } = item
+              if (collapsedSeries) {
+                return (
+                  <SeriesCard
+                    key={item.id}
+                    name={collapsedSeries.name}
+                    bookCount={collapsedSeries.numBooks}
+                    coverUrl={client.authorizedStreamUrl(`/api/items/${encodeURIComponent(item.id)}/cover`)}
+                    onSelect={() => navigate(libraryFilterPath(libraryId, 'series', collapsedSeries.id, collapsedSeries.name))}
+                  />
+                )
+              }
+              return (
+                <BookCard
+                  key={item.id}
+                  item={item}
+                  progress={getProgress(item.id)}
+                  coverUrl={client.authorizedStreamUrl(`/api/items/${encodeURIComponent(item.id)}/cover`)}
+                  onSelect={(selected) => navigate(`${libraryPath}/item/${encodeURIComponent(selected.id)}`)}
+                />
+              )
+            })}
           </div>
           <div className="mt-6 flex flex-col items-center gap-2">
             {total !== null && (

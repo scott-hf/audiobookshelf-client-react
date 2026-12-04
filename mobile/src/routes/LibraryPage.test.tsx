@@ -206,6 +206,60 @@ describe('LibraryPage', () => {
   })
 })
 
+describe('LibraryPage series grouping', () => {
+  it('requests collapseseries when the list is unfiltered', async () => {
+    const getLibraryItems = vi.fn().mockResolvedValue({ results: [book({ id: 'b1', title: 'First Book' })], total: 1 })
+    renderMobile('/library/books/books', { getLibraryItems })
+
+    await screen.findByText('First Book')
+    expect(lastOptions(getLibraryItems)).toMatchObject({ collapseseries: true })
+  })
+
+  it('does not request collapseseries once a filter is applied', async () => {
+    const getLibraryItems = filteringListMock()
+    renderMobile(`/library/books/books?filter=${encodeURIComponent(genreFilter('Adventure'))}`, {
+      getLibraryItems,
+      getFilterData: vi.fn().mockResolvedValue(FILTER_DATA)
+    })
+
+    await screen.findByText('Filtered Book')
+    expect(lastOptions(getLibraryItems).collapseseries).toBe(false)
+  })
+
+  it('renders a collapsed-series row as a tappable series tile instead of a BookCard', async () => {
+    const seriesRow = book({
+      id: 'b1',
+      title: 'Mistborn: The Final Empire',
+      collapsedSeries: { id: 'se_1', name: 'Mistborn', numBooks: 3, libraryItemIds: ['b1', 'b2', 'b3'] }
+    })
+    const getLibraryItems = vi.fn().mockResolvedValue({ results: [seriesRow], total: 1 })
+    renderMobile('/library/books/books', { getLibraryItems })
+
+    expect(await screen.findByText('Mistborn')).toBeInTheDocument()
+    expect(screen.getByText('3 in series')).toBeInTheDocument()
+    // The first book's own title must not leak through -- this row IS the series, not the book.
+    expect(screen.queryByText('Mistborn: The Final Empire')).not.toBeInTheDocument()
+  })
+
+  it('tapping a series tile navigates to the library list filtered by that series', async () => {
+    const user = userEvent.setup()
+    const seriesRow = book({
+      id: 'b1',
+      title: 'Mistborn: The Final Empire',
+      collapsedSeries: { id: 'se_1', name: 'Mistborn', numBooks: 3, libraryItemIds: ['b1', 'b2', 'b3'] }
+    })
+    const getLibraryItems = vi.fn().mockResolvedValue({ results: [seriesRow], total: 1 })
+    renderMobile('/library/books/books', { getLibraryItems })
+
+    await screen.findByText('Mistborn')
+    await user.click(screen.getByText('Mistborn'))
+
+    const search = new URLSearchParams(screen.getByTestId('location-search').textContent ?? '')
+    expect(search.get('filter')).toBe(seriesFilter('se_1'))
+    expect(search.get('label')).toBe('Mistborn')
+  })
+})
+
 const FILTER_DATA: AbsFilterData = {
   authors: [
     { id: 'au_1', name: 'Andy Weir' },
