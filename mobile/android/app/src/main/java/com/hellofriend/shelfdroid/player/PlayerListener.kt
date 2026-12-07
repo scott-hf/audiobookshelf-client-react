@@ -29,7 +29,10 @@ class PlayerListener(private val service: PlayerNotificationService) : Player.Li
             Player.EVENT_PLAYBACK_STATE_CHANGED,
             Player.EVENT_IS_PLAYING_CHANGED,
             Player.EVENT_PLAY_WHEN_READY_CHANGED,
-            Player.EVENT_POSITION_DISCONTINUITY
+            Player.EVENT_POSITION_DISCONTINUITY,
+            // Audio-focus suppression starting/ending changes no state or isPlaying value the
+            // others see once playWhenReady stays true, so the UI would miss it.
+            Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED
         )
         if (!relevant) return
         emitSnapshot(player)

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { useEffect, useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { AbsClient } from '../api/absClient'
@@ -161,5 +161,65 @@ describe('PlayerProvider native path', () => {
       narrator: 'The Narrator',
       coverUrl: '/api/items/b1/cover'
     })
+  })
+
+  it('reloads with a fresh session instead of native play() when Play is pressed in the error state', async () => {
+    nativePlugin.load.mockClear()
+    nativePlugin.play.mockClear()
+    nativePlugin.addListener.mockClear()
+    const startSession = vi.fn().mockResolvedValue({
+      id: 's-err',
+      libraryItemId: 'b1',
+      currentTime: 10,
+      audioTracks: [{ index: 0, contentUrl: '/api/items/b1/file/f1', duration: 3600 }]
+    })
+    const client = {
+      startSession,
+      closeSession: vi.fn().mockResolvedValue(undefined),
+      syncSession: vi.fn().mockResolvedValue(undefined),
+      getAccessToken: () => 'token',
+      getServerUrl: () => 'https://books.test'
+    } as unknown as AbsClient
+    const authValue: AuthContextValue = {
+      state: { status: 'authenticated', serverUrl: 'https://books.test' },
+      client,
+      acquisitionClient: null,
+      login: vi.fn(),
+      logout: vi.fn()
+    }
+
+    let api: ReturnType<typeof usePlayer> | null = null
+    function Capture() {
+      api = usePlayer()
+      return <span data-testid="captured">captured</span>
+    }
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <PlayerProvider>
+          <Capture />
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await screen.findByTestId('captured')
+    await act(async () => {
+      await api!.play('b1')
+    })
+    expect(nativePlugin.load).toHaveBeenCalledTimes(1)
+    nativePlugin.play.mockClear() // play() itself starts playback after load; only the retry matters
+
+    // Native reports a failed stream (e.g. 401 on an expired token).
+    const emit = nativePlugin.addListener.mock.calls.find((call) => call[0] === 'playerState')![1]
+    act(() => {
+      emit({ state: 'error', currentTime: 0, duration: 3600, playbackRate: 1, playWhenReady: false, error: 'HTTP 401' })
+    })
+    await vi.waitFor(() => expect(api!.state.status).toBe('error'))
+
+    await act(async () => {
+      await api!.resume()
+    })
+
+    expect(startSession).toHaveBeenCalledTimes(2)
+    expect(nativePlugin.load).toHaveBeenCalledTimes(2)
   })
 })

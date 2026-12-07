@@ -541,6 +541,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   async function resume(): Promise<void> {
     if (nativePlayer) {
+      // A failed player (e.g. the stream's baked-in bearer token expired, or the connection died
+      // during a long pause) cannot be fixed by native play(): it would re-prepare the same media
+      // with the same stale token. Reload through play(), which opens a fresh session + token.
+      const failed = stateRef.current
+      if (failed.status === 'error' && failed.itemId) {
+        await play(failed.itemId).catch(() => undefined) // play() surfaces its own failure as state
+        return
+      }
       const previous = stateRef.current.playWhenReady
       setPlayWhenReady(true)
       await runNativeCommand(nativePlayer.play(), 'Could not start playback', () => setPlayWhenReady(previous))
