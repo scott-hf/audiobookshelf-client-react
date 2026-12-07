@@ -516,6 +516,13 @@ class PlayerNotificationService : Service() {
             Player.STATE_IDLE -> if (currentSession != null && player.mediaItemCount > 0) player.prepare()
             else -> Unit
         }
+        // Transient audio-focus loss (another app, e.g. YouTube) SUPPRESSES playback while leaving
+        // playWhenReady true: the snapshot reads PAUSED, the Play button shows, yet
+        // `playWhenReady = true` is a no-op (no change -> no new focus request), so the tap did
+        // nothing. Cycle it so ExoPlayer abandons the stale focus state and re-requests focus.
+        if (player.playWhenReady && player.playbackState == Player.STATE_READY && !player.isPlaying) {
+            player.playWhenReady = false
+        }
         player.playWhenReady = true
     }
 
