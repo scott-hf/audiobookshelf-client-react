@@ -51,7 +51,17 @@ describe('native progress sync', () => {
     expect(api.syncSession).not.toHaveBeenCalled()
   })
 
-  it('ended/error snapshots stop the timer without a sync call', async () => {
+  it('an error snapshot reports the preserved position once and stops the timer', async () => {
+    const sync = createNativeProgressSync(api, 's1')
+    sync.observe(snapshot({ status: 'playing', currentTime: 0 }))
+    sync.observe(snapshot({ status: 'error', currentTime: 42 }))
+    expect(api.syncSession).toHaveBeenCalledWith('s1', expect.objectContaining({ currentTime: 42, timeListened: 42 }))
+    ;(api.syncSession as ReturnType<typeof vi.fn>).mockClear()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(api.syncSession).not.toHaveBeenCalled()
+  })
+
+  it('ended snapshots stop the timer without a sync call', async () => {
     const sync = createNativeProgressSync(api, 's1')
     sync.observe(snapshot({ status: 'playing', currentTime: 0 }))
     sync.observe(snapshot({ status: 'ended', currentTime: 3600 }))

@@ -75,8 +75,13 @@ export function createNativeProgressSync(api: AbsClient, sessionId: string): Nat
           stopTimer()
           void syncNow()
         }
-      } else if (snapshot.status === 'ended' || snapshot.status === 'error') {
+      } else if (snapshot.status === 'ended') {
         stopTimer()
+      } else if (snapshot.status === 'error') {
+        // Native keeps the last known position in an error snapshot: report it best-effort so a
+        // failed stream does not lose what was listened since the last periodic sync.
+        stopTimer()
+        void syncNow()
       }
     },
 

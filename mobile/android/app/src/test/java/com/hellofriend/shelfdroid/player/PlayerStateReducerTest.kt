@@ -71,8 +71,17 @@ class PlayerStateReducerTest {
         val result = reducer.reduce(PlayerEvent.Error("device offline"))
         assertEquals(PlayerStatus.ERROR, result.snapshot.status)
         assertTrue(result.stopForeground)
-        assertFalse(result.syncFinalProgress)
+        assertTrue(result.syncFinalProgress)
         assertEquals("device offline", result.snapshot.error)
+    }
+
+    @Test
+    fun errorKeepsTheLastKnownPosition() {
+        val reducer = PlayerStateReducer()
+        reducer.reduce(PlayerEvent.Playing(positionMs = 42_000, durationMs = 100_000, rate = 1.5f))
+        val snapshot = reducer.reduce(PlayerEvent.Error("HTTP 401")).snapshot
+        assertEquals(42_000L, snapshot.currentTimeMs)
+        assertEquals(100_000L, snapshot.durationMs)
     }
 
     @Test

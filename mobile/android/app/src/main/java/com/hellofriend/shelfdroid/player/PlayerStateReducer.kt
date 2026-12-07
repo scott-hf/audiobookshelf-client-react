@@ -44,10 +44,12 @@ data class ReducerResult(
 class PlayerStateReducer {
     private var lastDurationMs: Long = 0
     private var lastRate: Float = 1f
+    private var lastPositionMs: Long = 0
 
     fun reduce(event: PlayerEvent): ReducerResult = when (event) {
         is PlayerEvent.Buffering -> {
             lastDurationMs = event.durationMs
+            lastPositionMs = clamp(event.positionMs, event.durationMs)
             lastRate = event.rate
             ReducerResult(
                 PlayerSnapshot(PlayerStatus.BUFFERING, clamp(event.positionMs, event.durationMs), event.durationMs, event.rate, playWhenReady = event.playWhenReady),
@@ -57,6 +59,7 @@ class PlayerStateReducer {
         }
         is PlayerEvent.Playing -> {
             lastDurationMs = event.durationMs
+            lastPositionMs = clamp(event.positionMs, event.durationMs)
             lastRate = event.rate
             ReducerResult(
                 PlayerSnapshot(PlayerStatus.PLAYING, clamp(event.positionMs, event.durationMs), event.durationMs, event.rate, playWhenReady = event.playWhenReady),
@@ -66,6 +69,7 @@ class PlayerStateReducer {
         }
         is PlayerEvent.Paused -> {
             lastDurationMs = event.durationMs
+            lastPositionMs = clamp(event.positionMs, event.durationMs)
             lastRate = event.rate
             ReducerResult(
                 PlayerSnapshot(PlayerStatus.PAUSED, clamp(event.positionMs, event.durationMs), event.durationMs, event.rate, playWhenReady = event.playWhenReady),
@@ -79,9 +83,11 @@ class PlayerStateReducer {
             syncFinalProgress = true
         )
         is PlayerEvent.Error -> ReducerResult(
-            PlayerSnapshot(PlayerStatus.ERROR, 0, lastDurationMs, lastRate, event.message),
+            // The last known position is kept (not 0): JS reports it as the final progress and a
+            // reload resumes from it instead of restarting from stale/zero server progress.
+            PlayerSnapshot(PlayerStatus.ERROR, lastPositionMs, lastDurationMs, lastRate, event.message),
             stopForeground = true,
-            syncFinalProgress = false
+            syncFinalProgress = true
         )
     }
 

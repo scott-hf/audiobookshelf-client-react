@@ -10,7 +10,7 @@ import { createCastHandoffController, CastHandoffController, CastSessionSource }
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
-import type { StartSessionOptions } from '../api/absClient'
+import { AbsApiError, type StartSessionOptions } from '../api/absClient'
 import { createOfflineProgressReplayer, createOfflineProgressSync, localOfflineProgressStorage, replayUnsyncedOfflineProgress, resolveOfflineStartTime } from './offlineProgress'
 import { LocalManifest, LocalTrack, parseLocalManifest, selectPlaybackSource } from './offlineSource'
 import { offlineNowPlayingMetadata, streamNowPlayingMetadata } from './nowPlayingMetadata'
@@ -377,7 +377,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       // Returned rather than assigned to progressSyncRef so the caller can drop it (closing the
       // session) if this play() attempt was superseded while the request was in flight.
       return { sessionId: session.id, sync: createNativeProgressSync(client, session.id), serverCurrentTime: session.currentTime }
-    } catch {
+    } catch (error) {
+      // A server that answered with a 4xx (401 after the client's own token refresh failed, 403,
+      // 404) is not "offline": playing unsynced would hide a real auth/permission problem.
+      if (error instanceof AbsApiError && error.status >= 400 && error.status < 500) throw error
       // No network / server unreachable -- expected for offline playback. Play unsynced.
       // Prefixed so it can never equal the library item id: the recovery effect adopts the native
       // session id as `state.itemId`, and PlayerPage skips play() when `state.itemId === itemId`,
@@ -406,7 +409,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     })
   }
 
-  async function play(itemId: string): Promise<void> {
+  /** [resumeAt] (seconds) is the position a retry after a failure must not rewind past: the
+   * server's own progress is stale by whatever was listened since the last sync. */
+  async function play(itemId: string, resumeAt = 0): Promise<void> {
     if (nativePlayer) {
       // Claim this generation first so any already-running play() sees itself superseded.
       const generation = ++playGenerationRef.current
@@ -463,7 +468,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
           // max(server, local), not "prefer the server": after offline listening the server is
           // stale and preferring it would rewind the user, then overwrite their real progress.
-          await loadOfflineTracks(sessionId, source.tracks, resolveOfflineStartTime(serverCurrentTime, localProgress), manifest, itemId)
+          await loadOfflineTracks(sessionId, source.tracks, Math.max(resumeAt, resolveOfflineStartTime(serverCurrentTime, localProgress)), manifest, itemId)
           if (generation !== playGenerationRef.current) return await abandon(sync)
 
           // Always populated for offline playback (even with no server session) so a local record
@@ -474,7 +479,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           return
         }
 
-        const session = await client.startSession(itemId, SESSION_START_OPTIONS)
+        const started = await client.startSession(itemId, SESSION_START_OPTIONS)
+        const session = resumeAt > started.currentTime ? { ...started, currentTime: resumeAt } : started
         const sync = createNativeProgressSync(client, session.id)
         if (generation !== playGenerationRef.current) return await abandon(sync)
 
@@ -546,7 +552,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       // with the same stale token. Reload through play(), which opens a fresh session + token.
       const failed = stateRef.current
       if (failed.status === 'error' && failed.itemId) {
-        await play(failed.itemId).catch(() => undefined) // play() surfaces its own failure as state
+        await play(failed.itemId, failed.currentTime).catch(() => undefined) // play() surfaces its own failure as state
         return
       }
       const previous = stateRef.current.playWhenReady

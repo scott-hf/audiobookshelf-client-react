@@ -211,7 +211,7 @@ describe('PlayerProvider native path', () => {
     // Native reports a failed stream (e.g. 401 on an expired token).
     const emit = nativePlugin.addListener.mock.calls.find((call) => call[0] === 'playerState')![1]
     act(() => {
-      emit({ state: 'error', currentTime: 0, duration: 3600, playbackRate: 1, playWhenReady: false, error: 'HTTP 401' })
+      emit({ state: 'error', currentTime: 1234, duration: 3600, playbackRate: 1, playWhenReady: false, error: 'HTTP 401' })
     })
     await vi.waitFor(() => expect(api!.state.status).toBe('error'))
 
@@ -221,5 +221,7 @@ describe('PlayerProvider native path', () => {
 
     expect(startSession).toHaveBeenCalledTimes(2)
     expect(nativePlugin.load).toHaveBeenCalledTimes(2)
+    // The server's own progress (10s) is stale; the reload resumes from the preserved position.
+    expect(nativePlugin.load.mock.calls[1][0].session.currentTime).toBe(1234)
   })
 })

@@ -739,12 +739,15 @@ class PlayerNotificationService : Service() {
         }
     }
 
-    /** Persists (playing/buffering/paused) or clears (ended/error/idle) the recovery snapshot on
+    /** Persists (playing/buffering/paused), keeps (error) or clears (ended/idle) the recovery snapshot on
      * every reduced player event -- cheaper than trying to catch every possible teardown path
      * individually, and self-correcting if one is missed. Never persists [accessToken]. */
     private fun persistRecoveryState(snapshot: PlayerSnapshot) {
         when (snapshot.status) {
-            PlayerStatus.ENDED, PlayerStatus.ERROR, PlayerStatus.IDLE -> stateStore.clear()
+            PlayerStatus.ENDED, PlayerStatus.IDLE -> stateStore.clear()
+            // ERROR keeps the last live snapshot: it holds the position to resume from, and the
+            // JS side reloads (fresh session + token) from it.
+            PlayerStatus.ERROR -> Unit
             // Playing/buffering/paused with a session -> save; anything else (e.g. LOADING, or no
             // session yet) leaves the store as it is. The decision lives in [PlaybackRecovery].
             else -> PlaybackRecovery.liveState(snapshot, currentSession, serverUrl, System.currentTimeMillis())?.let { stateStore.save(it) }

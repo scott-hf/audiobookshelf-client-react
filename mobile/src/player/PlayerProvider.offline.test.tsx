@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AbsClient } from '../api/absClient'
+import { AbsApiError, type AbsClient } from '../api/absClient'
 import { AuthContext, type AuthContextValue } from '../auth/AuthProvider'
 import { cacheServerProgress } from './offlineProgress'
 import { OFFLINE_REPLAY_STARTUP_DELAY_MS, PlayerContextValue, PlayerProvider, usePlayer } from './PlayerProvider'
@@ -153,6 +153,30 @@ describe('PlayerProvider offline resume', () => {
     // Unsynced fallback derives a session id from the item id, but must never equal it (a recovered
     // session would otherwise be mistaken for "already loaded" by PlayerPage).
     expect((nativePlugin.load.mock.calls[0][0] as { session: { id: string } }).session.id).toBe('offline:b1')
+  })
+
+  it('surfaces a 401/403 server rejection instead of silently playing unsynced', async () => {
+    seedLocal({ currentTime: 500 })
+    nativePlugin.load.mockClear()
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new AbsApiError(401, 'Unauthorized')) })
+
+    await act(async () => {
+      await expect(player.play('b1')).rejects.toThrow('Unauthorized')
+    })
+
+    expect(nativePlugin.load).not.toHaveBeenCalled()
+    expect(player.state.status).toBe('error')
+  })
+
+  it('still falls back to unsynced playback on a 5xx from a proxy', async () => {
+    seedLocal({ currentTime: 500 })
+    renderPlayer({ startSession: vi.fn().mockRejectedValue(new AbsApiError(502, 'Bad Gateway')) })
+
+    await act(async () => {
+      await player.play('b1')
+    })
+
+    expect(loadedStartTime()).toBe(500)
   })
 
   it('first offline play of a downloaded, never-played book starts at its cached server position', async () => {
