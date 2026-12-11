@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.HttpException
+import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.load.model.LazyHeaders
 import kotlinx.coroutines.Dispatchers
@@ -30,25 +32,52 @@ suspend fun resolveUriAsBitmap(context: Context, uri: Uri): Bitmap? = withContex
 }
 
 /** Loads the cover at the absolute [url] for the notification and media session, downsampled to
- * [COVER_MAX_DIMENSION_PX]. `http(s)` covers are fetched with the same bearer token the audio
- * data source uses (ABS cover endpoints need it); `file://`/`content://` (offline downloads) are
- * read directly. Returns null on ANY failure -- a missing cover must never break playback. */
-suspend fun loadCoverBitmap(context: Context, url: String, accessToken: String): Bitmap? = withContext(Dispatchers.IO) {
-    try {
-        val model: Any = if (url.startsWith("http://") || url.startsWith("https://")) {
-            if (accessToken.isBlank()) GlideUrl(url)
-            else GlideUrl(url, LazyHeaders.Builder().addHeader("Authorization", "Bearer $accessToken").build())
-        } else {
-            Uri.parse(url)
-        }
+ * [COVER_MAX_DIMENSION_PX]. `http(s)` covers are fetched with the CURRENT bearer token from
+ * [auth] (ABS cover endpoints need it), refreshed and retried once on a 401, like the audio data
+ * source ([AuthTokenDataSource]); `file://`/`content://` (offline downloads) are read directly.
+ * Returns null on ANY failure -- a missing cover must never break playback. */
+suspend fun loadCoverBitmap(context: Context, url: String, auth: RequestAuth): Bitmap? = withContext(Dispatchers.IO) {
+    val glide = { model: Any ->
         Glide.with(context.applicationContext)
             .asBitmap()
             .load(model)
             .override(COVER_MAX_DIMENSION_PX, COVER_MAX_DIMENSION_PX)
             .submit()
             .get()
-    } catch (e: Exception) {
-        Log.w(TAG, "Failed to load cover bitmap: ${e.message}")
-        null
     }
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+        fetchWithTokenRetry(auth, ::isHttp401) { token ->
+            try {
+                glide(
+                    if (token == null) GlideUrl(url)
+                    else GlideUrl(url, LazyHeaders.Builder().addHeader("Authorization", "Bearer $token").build())
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to load cover bitmap: ${e.message}")
+                throw e
+            }
+        }
+    } else {
+        try {
+            glide(Uri.parse(url))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load cover bitmap: ${e.message}")
+            null
+        }
+    }
+}
+
+/** Whether [t] (Glide wraps load failures in ExecutionException -> GlideException, whose root
+ * causes carry the fetcher's [HttpException]) is an HTTP 401. */
+fun isHttp401(t: Throwable): Boolean {
+    val seen = HashSet<Throwable>()
+    val queue = ArrayDeque<Throwable>().apply { add(t) }
+    while (queue.isNotEmpty()) {
+        val next = queue.removeFirst()
+        if (!seen.add(next)) continue
+        if (next is HttpException && next.statusCode == 401) return true
+        if (next is GlideException) queue.addAll(next.rootCauses)
+        next.cause?.let { queue.add(it) }
+    }
+    return false
 }
