@@ -27,7 +27,11 @@ data class StoredPlaybackState(
     val rate: Float,
     val shouldResume: Boolean,
     val serverUrlFingerprint: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** JS handed progress sync for this server session to native (`load({ syncProgress })`): a
+     * restarted service re-binds [ProgressSyncer] to `sessionId` on `serverUrlFingerprint`, with
+     * the token read from the secure store (never from here). False for older entries. */
+    val syncProgress: Boolean = false
 )
 
 /** Storage seam so [PlaybackStateStore]'s JSON encode/decode is unit-testable on the JVM without
@@ -91,6 +95,7 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
         obj.put("shouldResume", state.shouldResume)
         obj.put("serverUrlFingerprint", state.serverUrlFingerprint)
         obj.put("updatedAt", state.updatedAt)
+        obj.put("syncProgress", state.syncProgress)
         return obj.toString()
     }
 
@@ -106,7 +111,8 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
                 rate = obj.getDouble("rate").toFloat(),
                 shouldResume = obj.getBoolean("shouldResume"),
                 serverUrlFingerprint = obj.optString("serverUrlFingerprint", ""),
-                updatedAt = obj.getLong("updatedAt")
+                updatedAt = obj.getLong("updatedAt"),
+                syncProgress = obj.optBoolean("syncProgress", false)
             )
         } catch (e: Exception) {
             null

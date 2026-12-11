@@ -17,6 +17,9 @@ private const val KEY_SESSION = "session"
 interface SecureStore {
     fun read(): String?
     fun write(value: String)
+
+    /** [write], on disk before it returns (a rotated refresh token must survive process death). */
+    fun writeDurably(value: String) = write(value)
     fun clear()
 }
 
@@ -40,6 +43,10 @@ class EncryptedSecureStore(private val context: Context) : SecureStore {
 
     override fun write(value: String) {
         preferences.edit().putString(KEY_SESSION, value).apply()
+    }
+
+    override fun writeDurably(value: String) {
+        preferences.edit().putString(KEY_SESSION, value).commit()
     }
 
     override fun clear() {
@@ -77,5 +84,42 @@ class SecureSessionPlugin : Plugin() {
     fun clear(call: PluginCall) {
         store().clear()
         call.resolve()
+    }
+
+    // Assigned by unit tests; production builds one over the same secure store.
+    internal var refresherOverride: SessionTokenRefresher? = null
+
+    // Off the plugin thread: a refresh is a network call (up to OkHttpRefreshTransport's timeout).
+    internal var refreshExecutor: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** JS `SessionStore.refresh` routes here so native stays the single refresh owner (see
+     * [SessionTokenRefresher]). Args: `accessToken` (the one that got 401), `serverUrl`. Resolves
+     * `{ status: 'refreshed', session }`, `{ status: 'rejected', httpStatus }`,
+     * `{ status: 'unavailable' }` or `{ status: 'nosession' }`. */
+    @PluginMethod
+    fun refresh(call: PluginCall) {
+        val failed = call.getString("accessToken")
+        val serverUrl = call.getString("serverUrl")
+        val refresher = refresherOverride ?: SessionTokenRefresher(store()).also { refresherOverride = it }
+        refreshExecutor.execute {
+            val result = JSObject()
+            when (val outcome = refresher.refresh(serverUrl, failed)) {
+                is RefreshOutcome.Refreshed -> {
+                    result.put("status", "refreshed")
+                    val session = JSObject()
+                    session.put("serverUrl", outcome.tokens.serverUrl)
+                    session.put("accessToken", outcome.tokens.accessToken)
+                    session.put("refreshToken", outcome.tokens.refreshToken)
+                    result.put("session", session)
+                }
+                is RefreshOutcome.Rejected -> {
+                    result.put("status", "rejected")
+                    result.put("httpStatus", outcome.status)
+                }
+                RefreshOutcome.Unavailable -> result.put("status", "unavailable")
+                RefreshOutcome.NoSession -> result.put("status", "nosession")
+            }
+            call.resolve(result)
+        }
     }
 }

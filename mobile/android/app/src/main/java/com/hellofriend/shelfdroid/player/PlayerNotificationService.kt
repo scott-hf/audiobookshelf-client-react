@@ -113,7 +113,18 @@ class PlayerNotificationService : Service() {
 
     /** Native ABS progress sync (see [ProgressSyncer]): JS cannot sync while its WebView is frozen. */
     private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val progressSyncer = ProgressSyncer(OkHttpSyncTransport(), syncExecutor, android.os.SystemClock::elapsedRealtime)
+    // The refresher reads/writes the SAME encrypted store as SecureSessionPlugin (its prefs are
+    // created lazily, on the sync executor, long after onCreate attached the context).
+    private val progressSyncer = ProgressSyncer(
+        OkHttpSyncTransport(),
+        syncExecutor,
+        android.os.SystemClock::elapsedRealtime,
+        auth = com.hellofriend.shelfdroid.SessionTokenRefresher(com.hellofriend.shelfdroid.EncryptedSecureStore(this)),
+        log = { Log.w(tag, it) }
+    )
+
+    /** Whether the loaded session's progress is synced natively; persisted with the recovery state. */
+    private var syncProgress = false
 
     /** Title/author/cover of the loaded book, as JS supplied them with `load()`; blank before the
      * first load. Main thread only, like everything that reads it. */
@@ -305,6 +316,15 @@ class PlayerNotificationService : Service() {
         sessionMetadata = recovered.metadata
         sessionChapters = recovered.chapters
         lastSnapshot = PlayerSnapshot(PlayerStatus.PAUSED, stored.positionMs, lastSnapshot.durationMs, stored.rate)
+        // Native sync survives the restart: session id + server come from the recovery entry, the
+        // token from the secure store (blank here = the syncer reads it on its executor). The
+        // recovered position is NOT pushed on its own (the JS cold start reconciles it with the
+        // server's); only listening after a resume is synced.
+        if (stored.syncProgress && stored.serverUrlFingerprint.isNotBlank()) {
+            serverUrl = stored.serverUrlFingerprint
+            syncProgress = true
+            progressSyncer.bind(SyncTarget(stored.sessionId, stored.serverUrlFingerprint, ""), knownPositionMs = stored.positionMs)
+        }
         // Publish it now. Nothing else will until the next load(): with no media source there are
         // no player events, so without this the session a lock screen or Bluetooth head unit finds
         // during the recovery window reports `metadata: null`, exactly as before this feature.
@@ -345,7 +365,8 @@ class PlayerNotificationService : Service() {
 
     /** [syncProgress]: JS handed ABS progress sync for this (real, server-side) session to native. */
     fun load(session: PlaybackSession, accessToken: String, serverUrl: String, syncProgress: Boolean = false) {
-        progressSyncer.bind(if (syncProgress && serverUrl.isNotBlank()) SyncTarget(session.id, serverUrl, accessToken) else null)
+        this.syncProgress = syncProgress && serverUrl.isNotBlank()
+        progressSyncer.bind(if (this.syncProgress) SyncTarget(session.id, serverUrl, accessToken) else null)
         if (session.audioTracks.isEmpty()) {
             Log.e(tag, "load: session ${session.id} has no audio tracks")
             applyReducerResult(
@@ -641,6 +662,7 @@ class PlayerNotificationService : Service() {
     fun stop(keepForeground: Boolean = false) {
         progressSyncer.flush(globalPositionMs())
         progressSyncer.bind(null)
+        syncProgress = false
         endPlayback()
         stateEmitter?.onPlayerState(lastSnapshot)
         stateStore.clear()
@@ -686,7 +708,8 @@ class PlayerNotificationService : Service() {
             session = currentSession,
             livePositionMs = if (::player.isInitialized) globalPositionMs() else lastSnapshot.currentTimeMs,
             serverUrl = serverUrl,
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis(),
+            syncProgress = syncProgress
         )
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
         // The WebView dies with the task, so this is the only chance to tell the server.
@@ -784,7 +807,7 @@ class PlayerNotificationService : Service() {
             PlayerStatus.ERROR -> Unit
             // Playing/buffering/paused with a session -> save; anything else (e.g. LOADING, or no
             // session yet) leaves the store as it is. The decision lives in [PlaybackRecovery].
-            else -> PlaybackRecovery.liveState(snapshot, currentSession, serverUrl, System.currentTimeMillis())?.let { stateStore.save(it) }
+            else -> PlaybackRecovery.liveState(snapshot, currentSession, serverUrl, System.currentTimeMillis(), syncProgress)?.let { stateStore.save(it) }
         }
     }
 
