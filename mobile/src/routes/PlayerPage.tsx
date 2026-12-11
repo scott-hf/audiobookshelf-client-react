@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { mergeClasses } from '@/lib/merge-classes'
@@ -7,6 +7,8 @@ import { chapterIndexAt, nextChapterTarget, previousChapterTarget, resolveChapte
 import type { PlayerStatus } from '../player/playerTypes'
 import { usePlayer } from '../player/PlayerProvider'
 import { useNowPlayingMeta } from '../player/useNowPlayingMeta'
+import { SettingsContext } from '../settings/SettingsProvider'
+import { DefaultMobileSettings } from '../settings/settingsTypes'
 import type { TranslationKey } from '../types/translations'
 
 function formatTime(seconds: number): string {
@@ -25,6 +27,13 @@ const PLAYBACK_RATES = [1, 1.25, 1.5, 2]
  * which left no way to ask for anything else. Matches the set the Audiobookshelf web player
  * offers, so the two do not disagree about what a sleep timer can be. */
 const SLEEP_TIMER_MINUTES = [5, 10, 15, 30, 45, 60, 90]
+
+/** The picker's durations: the fixed list plus the user's Settings default when it is not already
+ * one of them (kept in ascending order). */
+export function sleepTimerOptions(defaultMinutes: number | null): number[] {
+  if (defaultMinutes === null || defaultMinutes <= 0 || SLEEP_TIMER_MINUTES.includes(defaultMinutes)) return SLEEP_TIMER_MINUTES
+  return [...SLEEP_TIMER_MINUTES, defaultMinutes].sort((a, b) => a - b)
+}
 
 /** Matches PlayerProvider's DEFAULT_JUMP_* constants -- the jump buttons call jumpBackward()/
  * jumpForward() with no argument, so these are labels for the provider's defaults, not a
@@ -51,6 +60,10 @@ export default function PlayerPage() {
   // `null` = no timer running. The native side is the clock; this is only what the user picked,
   // so the label can name it. There is no remaining-time feed from the player yet, which is why
   // the button shows the chosen duration rather than a countdown.
+  // Optional context: the player page also renders without a SettingsProvider (tests, dev preview).
+  const settings = useContext(SettingsContext)?.settings ?? DefaultMobileSettings
+  const defaultSleepMinutes = settings.sleepTimerDefaultMs > 0 ? Math.round(settings.sleepTimerDefaultMs / 60000) : null
+  const sleepOptions = sleepTimerOptions(defaultSleepMinutes)
   const [sleepMinutes, setSleepMinutes] = useState<number | null>(null)
   const [sleepPickerOpen, setSleepPickerOpen] = useState(false)
   // The chapter list takes the cover's place in the self-scrolling info region, so a long list
@@ -126,7 +139,10 @@ export default function PlayerPage() {
 
   const chooseSleepTimer = (minutes: number | null) => {
     setSleepMinutes(minutes)
-    setSleepTimer(minutes === null ? null : minutes * 60)
+    setSleepTimer(
+      minutes === null ? null : minutes * 60,
+      minutes === null ? undefined : { shakeReset: settings.sleepTimerShakeReset, activityReset: settings.sleepTimerActivityReset, fadeOut: settings.sleepTimerFadeOut }
+    )
     setSleepPickerOpen(false)
   }
 
@@ -367,15 +383,18 @@ export default function PlayerPage() {
 
         {sleepPickerOpen && (
           <div data-testid="sleep-timer-options" className="mt-2 flex w-full flex-wrap items-center justify-center gap-2">
-            {SLEEP_TIMER_MINUTES.map((minutes) => (
+            {sleepOptions.map((minutes) => (
               <button
                 key={minutes}
                 type="button"
                 onClick={() => chooseSleepTimer(minutes)}
                 aria-pressed={sleepMinutes === minutes}
+                // The Settings "Sleep timer default" is preselected: ringed so it is the obvious pick.
+                data-default={minutes === defaultSleepMinutes ? 'true' : undefined}
                 className={mergeClasses(
                   'rounded-md border px-2.5 py-1 text-sm font-semibold tabular-nums transition-colors',
-                  sleepMinutes === minutes ? 'bg-accent border-accent text-black-600' : 'bg-primary border-border text-foreground hover:bg-bg-hover'
+                  sleepMinutes === minutes ? 'bg-accent border-accent text-black-600' : 'bg-primary border-border text-foreground hover:bg-bg-hover',
+                  minutes === defaultSleepMinutes && 'ring-accent ring-2'
                 )}
               >
                 {minutes}m

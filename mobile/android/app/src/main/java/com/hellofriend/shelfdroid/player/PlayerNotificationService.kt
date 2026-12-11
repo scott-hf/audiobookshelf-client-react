@@ -21,6 +21,8 @@ import androidx.media.session.MediaButtonReceiver
 import com.hellofriend.shelfdroid.MediaPlayerWidget
 import com.hellofriend.shelfdroid.PlayerCommand
 import com.hellofriend.shelfdroid.managers.SleepTimerManager
+import com.hellofriend.shelfdroid.managers.SleepTimerOptions
+import com.hellofriend.shelfdroid.managers.SleepTimerResetWatcher
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.ExoPlayer
 import com.google.android.exoplayer2.ForwardingPlayer
@@ -172,14 +174,36 @@ class PlayerNotificationService : Service() {
         override fun run() {
             if (sleepTimerManager.isRunning && sleepTimerManager.isExpired()) {
                 Log.d(tag, "Sleep timer expired, pausing")
-                pause()
-                sleepTimerManager.cancel()
+                pause() // restores full volume so the next play is not silent
+                stopSleepTimer()
                 return
             }
             if (sleepTimerManager.isRunning) {
+                applySleepFade()
                 sleepCheckHandler.postDelayed(this, 1_000)
             }
         }
+    }
+    private val sleepResetWatcher = SleepTimerResetWatcher(this) { resetSleepTimer() }
+
+    /** Shake / screen-on: restart at the original length and undo any fade already applied. */
+    private fun resetSleepTimer() {
+        if (!sleepTimerManager.isRunning) return
+        sleepTimerManager.reset()
+        applySleepFade()
+    }
+
+    /** Fade only while audio is actually playing; a paused player is always at full volume. */
+    private fun applySleepFade() {
+        if (!::player.isInitialized) return
+        player.volume = if (player.playWhenReady) sleepTimerManager.volumeFactor() else 1f
+    }
+
+    private fun stopSleepTimer() {
+        sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
+        sleepResetWatcher.stop()
+        sleepTimerManager.cancel()
+        if (::player.isInitialized) player.volume = 1f
     }
 
     /** Armed by `stop(keepForeground = true)` (an item replacement): if no `load()` follows within
@@ -534,6 +558,7 @@ class PlayerNotificationService : Service() {
 
     fun pause() {
         player.playWhenReady = false
+        player.volume = 1f // a sleep-timer fade must not leave the next play quiet
     }
 
     /** [positionMs] is WHOLE-BOOK time (as for the JS bridge and the media session); it is mapped
@@ -556,13 +581,11 @@ class PlayerNotificationService : Service() {
         player.playbackParameters = PlaybackParameters(rate)
     }
 
-    fun setSleepTimer(seconds: Long?) {
-        sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
-        if (seconds == null) {
-            sleepTimerManager.cancel()
-            return
-        }
-        sleepTimerManager.start(seconds)
+    fun setSleepTimer(seconds: Long?, options: SleepTimerOptions = SleepTimerOptions()) {
+        stopSleepTimer()
+        if (seconds == null) return
+        sleepTimerManager.start(seconds, options)
+        sleepResetWatcher.start(options)
         sleepCheckHandler.postDelayed(sleepCheckRunnable, 1_000)
     }
 
@@ -635,8 +658,7 @@ class PlayerNotificationService : Service() {
      * foreground state, the emitter and [stateStore] to the caller, which differ per path. */
     private fun endPlayback() {
         stopTicker()
-        sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
-        sleepTimerManager.cancel()
+        stopSleepTimer()
         player.stop()
         trackTimeline = TrackTimeline(emptyList())
         sessionChapters = emptyList()
@@ -804,6 +826,7 @@ class PlayerNotificationService : Service() {
     override fun onDestroy() {
         stopTicker()
         sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
+        sleepResetWatcher.stop()
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
         serviceScope.cancel()
         syncExecutor.shutdown() // queued syncs still run; nothing new is accepted

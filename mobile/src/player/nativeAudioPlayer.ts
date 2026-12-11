@@ -20,7 +20,13 @@ export interface NativeAudioPlayer {
   setRate(rate: number): Promise<void>
   /** See `AbsAudioPlayerPlugin.stop`: `keepForeground` marks a stop that an item replacement follows. */
   stop(options?: { keepForeground?: boolean }): Promise<void>
-  setSleepTimer(seconds: number | null): Promise<void>
+  setSleepTimer(seconds: number | null, options?: SleepTimerOptions): Promise<void>
+}
+
+export interface SleepTimerOptions {
+  shakeReset?: boolean
+  activityReset?: boolean
+  fadeOut?: boolean
 }
 
 /** Maps a raw native `playerState` event payload into a `PlayerSnapshot` patch, clamping
@@ -79,8 +85,8 @@ export function createNativeAudioPlayer(plugin: AbsAudioPlayerPlugin): NativeAud
       await (options ? plugin.stop(options) : plugin.stop())
       setState({ status: 'idle', itemId: null, playWhenReady: false })
     },
-    async setSleepTimer(seconds) {
-      await plugin.setSleepTimer({ seconds })
+    async setSleepTimer(seconds, options) {
+      await plugin.setSleepTimer({ seconds, ...options })
     }
   }
 }

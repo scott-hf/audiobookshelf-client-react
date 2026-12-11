@@ -46,6 +46,23 @@ describe('SettingsProvider', () => {
     expect(JSON.stringify((storage.write as ReturnType<typeof vi.fn>).mock.calls)).not.toContain('accessToken')
   })
 
+  it('defaults the sleep timer shake/activity/fade toggles on and persists each change', async () => {
+    const storage = fakeStorage()
+    const user = userEvent.setup()
+    renderSettings(storage)
+
+    const labels = ['Shake to reset sleep timer', 'Reset sleep timer on phone activity', 'Fade out volume at the end of the sleep timer']
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeChecked()
+
+    await user.click(screen.getByLabelText(labels[0]))
+    await user.click(screen.getByLabelText(labels[1]))
+    await user.click(screen.getByLabelText(labels[2]))
+
+    expect(storage.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sleepTimerShakeReset: false, sleepTimerActivityReset: false, sleepTimerFadeOut: false })
+    )
+  })
+
   it('never touches the secure session vault', async () => {
     const storage = fakeStorage()
     const user = userEvent.setup()

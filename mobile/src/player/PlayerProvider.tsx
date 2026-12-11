@@ -8,7 +8,7 @@ import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudio
 import CastNative from '../native/castPlugin'
 import { createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
-import { createNativeAudioPlayer } from './nativeAudioPlayer'
+import { createNativeAudioPlayer, type SleepTimerOptions } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
 import { AbsApiError, type StartSessionOptions } from '../api/absClient'
 import { createOfflineProgressReplayer, createOfflineProgressSync, localOfflineProgressStorage, replayUnsyncedOfflineProgress, resolveOfflineStartTime } from './offlineProgress'
@@ -89,7 +89,7 @@ export interface PlayerContextValue {
   setRate: (rate: number) => void
   jumpForward: (seconds?: number) => void
   jumpBackward: (seconds?: number) => void
-  setSleepTimer: (seconds: number | null) => void
+  setSleepTimer: (seconds: number | null, options?: SleepTimerOptions) => void
   /** No-op on the web/dev-preview path -- Chromecast handoff (WI-1496 t900 Task 3) only applies
    * to the native player. `connectCast` is a no-op if nothing is currently loaded. */
   connectCast: () => Promise<void>
@@ -635,9 +635,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return castHandoff?.isCasting() ?? false
   }
 
-  function setSleepTimer(seconds: number | null): void {
+  function setSleepTimer(seconds: number | null, options?: SleepTimerOptions): void {
     if (nativePlayer) {
-      void runNativeCommand(nativePlayer.setSleepTimer(seconds), 'Could not set the sleep timer')
+      void runNativeCommand(nativePlayer.setSleepTimer(seconds, options), 'Could not set the sleep timer')
     }
     // No sleep timer support on the web/dev-preview path.
   }

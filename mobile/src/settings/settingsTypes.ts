@@ -16,6 +16,12 @@ export interface MobileSettings {
   /** Milliseconds, matching the donor app's `sleepTimerLength` unit (`DeviceSettings.swift`/
    * `pages/settings.vue`). */
   sleepTimerDefaultMs: number
+  /** Shaking the phone restarts a running sleep timer at its original length. */
+  sleepTimerShakeReset: boolean
+  /** Screen-on / unlock restarts a running sleep timer at its original length. */
+  sleepTimerActivityReset: boolean
+  /** Fade the volume out over the last 30 s of a sleep timer. */
+  sleepTimerFadeOut: boolean
   wifiOnly: boolean
   downloadDestination: DownloadDestination
   theme: ThemeOption
@@ -26,6 +32,9 @@ export const DefaultMobileSettings: MobileSettings = {
   jumpForwardSeconds: 30,
   playbackRate: 1,
   sleepTimerDefaultMs: 900000,
+  sleepTimerShakeReset: true,
+  sleepTimerActivityReset: true,
+  sleepTimerFadeOut: true,
   // NOTE: the Task 5 plan doc's own `DefaultMobileSettings` snippet lists `wifiOnly: true`, but
   // its own `SettingsProvider.test.tsx` snippet (verbatim, same doc) asserts a single click on
   // the "Wi-Fi downloads only" checkbox produces `wifiOnly: true` -- only consistent if the
