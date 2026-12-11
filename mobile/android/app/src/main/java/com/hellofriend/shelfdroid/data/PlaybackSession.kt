@@ -41,5 +41,8 @@ data class PlaybackSession(
      * [com.hellofriend.shelfdroid.player.ChapterNavigator]. */
     val chapters: List<SessionChapter> = emptyList(),
     /** Title/author/cover for the notification and media session; blank when JS sent none. */
-    val metadata: SessionMetadata = SessionMetadata()
+    val metadata: SessionMetadata = SessionMetadata(),
+    /** The ABS library item this session plays; blank when JS sent none (older callers). Lets a
+     * cold start match a recovered position to the item the user re-opens. */
+    val libraryItemId: String = ""
 )

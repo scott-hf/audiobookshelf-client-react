@@ -90,10 +90,13 @@ class AbsAudioPlayer : Plugin() {
             // the manifest's. Absent -> per-file fallback for multi-file books (ChapterNavigator).
             chapters = ChapterNavigator.parseSessionChapters(sessionObj.optJSONArray("chapters")),
             // A sibling of `session`, not inside it: the display info is not part of the ABS session.
-            metadata = parseMetadata(call.getObject("metadata"))
+            metadata = parseMetadata(call.getObject("metadata")),
+            libraryItemId = if (sessionObj.isNull("libraryItemId")) "" else sessionObj.optString("libraryItemId", "")
         )
 
-        onMainThread(call) { svc.load(session, accessToken, serverUrl) }
+        // JS hands progress sync to native for real server sessions (a frozen WebView cannot sync).
+        val syncProgress = call.getBoolean("syncProgress", false) ?: false
+        onMainThread(call) { svc.load(session, accessToken, serverUrl, syncProgress) }
     }
 
     /** The optional `metadata` object of the `load` call. A missing field is blank, which the display
@@ -156,7 +159,7 @@ class AbsAudioPlayer : Plugin() {
     fun getState(call: PluginCall) {
         val svc = service
         if (svc != null) {
-            bridge.executeOnMainThread { call.resolve(playerSnapshotJs(svc.getState(), svc.currentSession?.id)) }
+            bridge.executeOnMainThread { call.resolve(playerSnapshotJs(svc.getState(), svc.currentSession?.id, svc.currentSession?.libraryItemId)) }
             return
         }
         // WI-1496 t700 Task 4: `load()` (the Capacitor plugin lifecycle method above, not this
@@ -168,7 +171,7 @@ class AbsAudioPlayer : Plugin() {
             if (retried == null) {
                 call.reject("Native player service not bound yet")
             } else {
-                call.resolve(playerSnapshotJs(retried.getState(), retried.currentSession?.id))
+                call.resolve(playerSnapshotJs(retried.getState(), retried.currentSession?.id, retried.currentSession?.libraryItemId))
             }
         }, GET_STATE_BIND_RETRY_MS)
     }
@@ -204,10 +207,12 @@ class AbsAudioPlayer : Plugin() {
 
     /** Shapes a snapshot into TS's `PlayerSnapshot` (the `getState()` return value):
      * `{status, itemId, currentTime, duration, error, rate, playWhenReady}`, seconds not milliseconds. */
-    private fun playerSnapshotJs(snapshot: PlayerSnapshot, itemId: String?): JSObject {
+    private fun playerSnapshotJs(snapshot: PlayerSnapshot, itemId: String?, libraryItemId: String? = null): JSObject {
         val obj = JSObject()
         obj.put("status", snapshot.status.name.lowercase())
         obj.put("itemId", itemId)
+        // Extra field (not in TS `PlayerSnapshot`): lets the cold-start recovery match the item.
+        if (!libraryItemId.isNullOrBlank()) obj.put("libraryItemId", libraryItemId)
         obj.put("currentTime", snapshot.currentTimeMs / 1000.0)
         obj.put("duration", snapshot.durationMs / 1000.0)
         obj.put("rate", snapshot.rate)

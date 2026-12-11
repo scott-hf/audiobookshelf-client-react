@@ -33,6 +33,22 @@ describe('native progress sync', () => {
     vi.useRealTimers()
   })
 
+  it('delegated to native: never syncs (native counts timeListened), closes with the position only', async () => {
+    const sync = createNativeProgressSync(api, 's1', { delegatedToNative: true })
+    sync.observe(snapshot({ status: 'playing', currentTime: 0 }))
+    sync.observe(snapshot({ status: 'playing', currentTime: 30 }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    sync.observe(snapshot({ status: 'paused', currentTime: 42 }))
+    sync.observe(snapshot({ status: 'error', currentTime: 42 }))
+    await sync.flush()
+    expect(api.syncSession).not.toHaveBeenCalled()
+
+    // An idle snapshot (native stop() precedes close) must not zero the position.
+    sync.observe(snapshot({ status: 'idle', currentTime: 0 }))
+    await sync.close()
+    expect(api.closeSession).toHaveBeenCalledWith('s1', { currentTime: 42, timeListened: 0 })
+  })
+
   it('starts a periodic sync once playing begins', async () => {
     const sync = createNativeProgressSync(api, 's1')
     sync.observe(snapshot({ status: 'playing', currentTime: 0 }))

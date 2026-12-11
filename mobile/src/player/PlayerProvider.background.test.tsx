@@ -135,16 +135,50 @@ describe('PlayerProvider app background / foreground', () => {
     expect(screen.getByTestId('state').textContent).toBe('playing:10')
   })
 
-  it('flushes progress to the server when backgrounded, without closing the session', async () => {
+  it('hands progress sync to native and neither syncs nor closes from JS when backgrounded', async () => {
     renderPlayer()
     await startPlaying(10)
-    expect(client.syncSession).not.toHaveBeenCalled()
+    // Native (ProgressSyncer.kt) owns /sync for a server session: a frozen WebView cannot.
+    expect(nativePlugin.load).toHaveBeenCalledWith(expect.objectContaining({ syncProgress: true, session: expect.objectContaining({ id: 'srv-session', libraryItemId: 'b1' }) }))
 
     await setActive(false)
 
-    expect(client.syncSession).toHaveBeenCalledTimes(1)
-    expect(client.syncSession).toHaveBeenCalledWith('srv-session', expect.objectContaining({ currentTime: 10 }))
+    // No JS sync: native is already counting this listening time, and sending it twice would double it.
+    expect(client.syncSession).not.toHaveBeenCalled()
     expect(client.closeSession).not.toHaveBeenCalled()
+  })
+
+  it('resumes a streamed item from a newer natively recovered position and pushes it to the server', async () => {
+    // Cold start after the app was swiped away: native restored 2400 s for b1; the server says 600 s.
+    nativePlugin.getState.mockResolvedValue({ ...IDLE, status: 'paused', itemId: 'old-session', libraryItemId: 'b1', currentTime: 2400, duration: 3600 })
+    renderPlayer()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    client.startSession.mockResolvedValue({ id: 'srv-session', currentTime: 600, audioTracks: [{ index: 0, contentUrl: '/api/items/b1/file/f1', duration: 3600 }] })
+
+    await act(async () => {
+      await player.play('b1')
+    })
+
+    expect(nativePlugin.load).toHaveBeenCalledWith(expect.objectContaining({ session: expect.objectContaining({ id: 'srv-session', currentTime: 2400 }) }))
+    expect(client.syncSession).toHaveBeenCalledWith('srv-session', { currentTime: 2400, timeListened: 0 })
+  })
+
+  it('keeps the server position when it is ahead of the recovered one, or the item differs', async () => {
+    nativePlugin.getState.mockResolvedValue({ ...IDLE, status: 'paused', itemId: 'old-session', libraryItemId: 'other-book', currentTime: 2400, duration: 3600 })
+    renderPlayer()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    client.startSession.mockResolvedValue({ id: 'srv-session', currentTime: 600, audioTracks: [{ index: 0, contentUrl: '/api/items/b1/file/f1', duration: 3600 }] })
+
+    await act(async () => {
+      await player.play('b1')
+    })
+
+    expect(nativePlugin.load).toHaveBeenCalledWith(expect.objectContaining({ session: expect.objectContaining({ currentTime: 600 }) }))
+    expect(client.syncSession).not.toHaveBeenCalled()
   })
 
   it('backgrounding with nothing loaded is a harmless no-op', async () => {
@@ -181,8 +215,13 @@ describe('PlayerProvider app background / foreground', () => {
 
     await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('paused:300'))
     expect(player.state.playWhenReady).toBe(false)
-    // The progress sync saw the paused snapshot, so it reported the position it had missed.
-    expect(client.syncSession).toHaveBeenCalledWith('srv-session', expect.objectContaining({ currentTime: 300 }))
+    // Native already synced that pause itself; JS does not repeat it, but a later close carries
+    // the position it caught up to (with no listening time, which native reported).
+    expect(client.syncSession).not.toHaveBeenCalled()
+    await act(async () => {
+      await player.close()
+    })
+    expect(client.closeSession).toHaveBeenCalledWith('srv-session', { currentTime: 300, timeListened: 0 })
   })
 
   it('does not wipe the UI when native reports idle or nothing is loaded on the JS side', async () => {

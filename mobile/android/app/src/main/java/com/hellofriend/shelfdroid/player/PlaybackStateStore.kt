@@ -126,6 +126,7 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
             val obj = JSONObject()
             obj.put("id", session.id)
             obj.put("currentTime", session.currentTime)
+            obj.put("libraryItemId", session.libraryItemId)
             val metadata = JSONObject()
             metadata.put("title", session.metadata.title)
             metadata.put("author", session.metadata.author)
@@ -179,7 +180,8 @@ class PlaybackStateStore(private val storage: PlaybackStorage) {
                 currentTime = obj.getDouble("currentTime"),
                 audioTracks = tracks,
                 chapters = chapters,
-                metadata = metadata
+                metadata = metadata,
+                libraryItemId = obj.optString("libraryItemId", "")
             )
         }
     }
