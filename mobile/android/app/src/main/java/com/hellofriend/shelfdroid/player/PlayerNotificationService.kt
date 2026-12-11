@@ -108,18 +108,44 @@ class PlayerNotificationService : Service() {
 
     var currentSession: PlaybackSession? = null
         private set
+    /** The token JS passed with the last `load()`, advanced whenever a stream/cover 401 refresh
+     * succeeds. Only a FALLBACK for [requestAuth] (the secure store is the source of truth) and the
+     * "is there any token" check in [coverUrlFor]. Read on loader/IO threads, hence volatile. */
+    @Volatile
     private var accessToken: String = ""
+    @Volatile
     private var serverUrl: String = ""
+
+    // The refresher reads/writes the SAME encrypted store as SecureSessionPlugin (its prefs are
+    // created lazily, on the sync executor / loader thread, long after onCreate attached the context).
+    private val tokenRefresher = com.hellofriend.shelfdroid.SessionTokenRefresher(com.hellofriend.shelfdroid.EncryptedSecureStore(this))
+
+    /** Per-request token for the stream data source and cover fetches: the stored token for the
+     * loaded server at request time, so an expiry after `load()` does not 401 every later request. */
+    private val requestAuth = object : RequestAuth {
+        override fun currentToken(): String? {
+            val server = serverUrl
+            val stored = if (server.isBlank()) null else tokenRefresher.currentToken(server)
+            return stored?.takeIf { it.isNotBlank() } ?: accessToken.takeIf { it.isNotBlank() }
+        }
+
+        override fun refreshAfter401(failedToken: String): String? {
+            val server = serverUrl
+            if (server.isBlank()) return null
+            return tokenRefresher.refreshAfter401(server, failedToken)?.also {
+                Log.i(tag, "stream/cover request got 401; access token refreshed")
+                accessToken = it
+            }
+        }
+    }
 
     /** Native ABS progress sync (see [ProgressSyncer]): JS cannot sync while its WebView is frozen. */
     private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    // The refresher reads/writes the SAME encrypted store as SecureSessionPlugin (its prefs are
-    // created lazily, on the sync executor, long after onCreate attached the context).
     private val progressSyncer = ProgressSyncer(
         OkHttpSyncTransport(),
         syncExecutor,
         android.os.SystemClock::elapsedRealtime,
-        auth = com.hellofriend.shelfdroid.SessionTokenRefresher(com.hellofriend.shelfdroid.EncryptedSecureStore(this)),
+        auth = tokenRefresher,
         log = { Log.w(tag, it) }
     )
 
@@ -135,8 +161,8 @@ class PlayerNotificationService : Service() {
      * IO inside [loadCoverBitmap]. Cancelled in [onDestroy]. */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    // The token is read when a fetch runs (not captured), so a reload with a fresh token is used.
-    private val coverCache = CoverArtCache { url -> loadCoverBitmap(applicationContext, url, accessToken) }
+    // The token is read from the secure store when a fetch runs (not captured), and a 401 refreshes once.
+    private val coverCache = CoverArtCache { url -> loadCoverBitmap(applicationContext, url, requestAuth) }
 
     /** What [updateNowPlaying] last pushed; it skips the session/notification update while this
      * still matches. Reset on load/end so a new session always publishes. */
@@ -397,12 +423,14 @@ class PlayerNotificationService : Service() {
         // downloader-owned file/content URI (see `offlineSource.ts`'s `toLocalUri`) instead of a
         // server-relative or absolute HTTP URL. The HTTP path (streaming, the pre-existing
         // behavior) is unaffected: it's still exactly this same auth'd HTTP factory underneath.
+        // The bearer token is NOT baked into the factory: [AuthTokenDataSource] reads the current
+        // one from the secure store on every open and refreshes + retries once on a 401, so a
+        // token that expires mid-book does not break the next track/segment request.
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NOTIFICATION_CHANNEL_ID)
             .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
             .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
-            .setDefaultRequestProperties(mapOf("Authorization" to "Bearer $accessToken"))
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(this, AuthTokenDataSource.Factory(httpDataSourceFactory, requestAuth))
         // Bounded retry (with ExoPlayer's built-in backoff) before surfacing PlaybackException, so
         // a dead connection ends in the error state the UI can offer a retry from.
         val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(LOAD_RETRY_COUNT)
