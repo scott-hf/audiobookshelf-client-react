@@ -16,6 +16,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
 import com.hellofriend.shelfdroid.data.SessionMetadata
+import com.hellofriend.shelfdroid.managers.SleepTimerOptions
 import com.hellofriend.shelfdroid.player.ChapterNavigator
 import com.hellofriend.shelfdroid.player.PlayerNotificationService
 import com.hellofriend.shelfdroid.player.PlayerSnapshot
@@ -149,7 +150,12 @@ class AbsAudioPlayer : Plugin() {
     fun setSleepTimer(call: PluginCall) {
         val svc = service ?: return call.reject("Native player service not bound yet")
         val seconds = call.getDouble("seconds")?.toLong()
-        onMainThread(call) { svc.setSleepTimer(seconds) }
+        val options = SleepTimerOptions(
+            shakeReset = call.getBoolean("shakeReset", true) ?: true,
+            activityReset = call.getBoolean("activityReset", true) ?: true,
+            fadeOut = call.getBoolean("fadeOut", true) ?: true
+        )
+        onMainThread(call) { svc.setSleepTimer(seconds, options) }
     }
 
     @PluginMethod

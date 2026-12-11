@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { ChangeEvent, ReactNode } from 'react'
+import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { useAuth } from '../auth/AuthProvider'
 import SelectField from '../components/SelectField'
 import Btn from '../components/ui/Btn'
@@ -35,6 +36,7 @@ function SettingsSection({ title, children }: { title: string; children: ReactNo
 }
 
 export default function SettingsPage() {
+  const t = useTypeSafeTranslations()
   const { settings, update } = useSettings()
   const { state, logout } = useAuth()
   const { queue } = useDownloads()
@@ -105,6 +107,16 @@ export default function SettingsPage() {
             </option>
           ))}
         </SelectField>
+
+        <div className="py-1">
+          <ToggleSwitch label={t('LabelSleepTimerShakeReset')} value={settings.sleepTimerShakeReset} onChange={(value) => update({ sleepTimerShakeReset: value })} />
+        </div>
+        <div className="py-1">
+          <ToggleSwitch label={t('LabelSleepTimerActivityReset')} value={settings.sleepTimerActivityReset} onChange={(value) => update({ sleepTimerActivityReset: value })} />
+        </div>
+        <div className="py-1">
+          <ToggleSwitch label={t('LabelSleepTimerFadeOut')} value={settings.sleepTimerFadeOut} onChange={(value) => update({ sleepTimerFadeOut: value })} />
+        </div>
       </SettingsSection>
 
       <SettingsSection title="Downloads">

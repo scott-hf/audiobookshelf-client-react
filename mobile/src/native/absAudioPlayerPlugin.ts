@@ -34,7 +34,9 @@ export interface AbsAudioPlayerPlugin {
    * foreground service that has been dropped cannot reliably re-enter the foreground from the
    * background on Android 12+. Native releases it anyway if no `load()` arrives in time. */
   stop(options?: { keepForeground?: boolean }): Promise<void>
-  setSleepTimer(options: { seconds: number | null }): Promise<void>
+  /** `shakeReset` / `activityReset` / `fadeOut` default to true native-side when omitted: a shake or
+   * screen-on / unlock restarts the timer at its original length; the last 30 s fade the volume out. */
+  setSleepTimer(options: { seconds: number | null; shakeReset?: boolean; activityReset?: boolean; fadeOut?: boolean }): Promise<void>
   getState(): Promise<PlayerSnapshot>
   addListener(event: 'playerState', listener: (state: NativePlayerState) => void): Promise<PluginListenerHandle>
 }

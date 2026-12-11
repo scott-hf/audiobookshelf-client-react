@@ -7,7 +7,7 @@ import { createNativeAudioPlayer } from './nativeAudioPlayer'
  * `playerState` events directly, without a real native runtime. */
 function fakeNativePlugin() {
   const listeners: Array<(state: NativePlayerState) => void> = []
-  const calls: { load: AbsAudioPlayerLoadOptions[] } = { load: [] }
+  const calls: { load: AbsAudioPlayerLoadOptions[]; sleep: Array<Parameters<AbsAudioPlayerPlugin['setSleepTimer']>[0]> } = { load: [], sleep: [] }
 
   const plugin: AbsAudioPlayerPlugin & { emit: (event: 'playerState', state: NativePlayerState) => void; calls: typeof calls } = {
     calls,
@@ -19,7 +19,9 @@ function fakeNativePlugin() {
     async seek() {},
     async setRate() {},
     async stop() {},
-    async setSleepTimer() {},
+    async setSleepTimer(options) {
+      calls.sleep.push(options)
+    },
     async getState() {
       return { status: 'idle', itemId: null, currentTime: 0, duration: 0, error: null, rate: 1, playWhenReady: false } satisfies PlayerSnapshot
     },
@@ -53,6 +55,17 @@ describe('createNativeAudioPlayer', () => {
 
     expect(states.at(-1)).toMatchObject({ status: 'playing', currentTime: 42, duration: 3600, rate: 1.25 })
     expect(plugin.calls.load).toEqual([sessionFixture])
+  })
+
+  it('forwards the sleep timer reset/fade options to the plugin, and omits them when not given', async () => {
+    const plugin = fakeNativePlugin()
+    const player = createNativeAudioPlayer(plugin)
+
+    await player.setSleepTimer(900, { shakeReset: false, activityReset: true, fadeOut: false })
+    await player.setSleepTimer(600)
+    await player.setSleepTimer(null)
+
+    expect(plugin.calls.sleep).toEqual([{ seconds: 900, shakeReset: false, activityReset: true, fadeOut: false }, { seconds: 600 }, { seconds: null }])
   })
 
   it('passes the presentation metadata through to the plugin untouched', async () => {

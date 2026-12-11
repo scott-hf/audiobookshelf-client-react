@@ -7,6 +7,8 @@ import { AuthContext, type AuthContextValue } from '../auth/AuthProvider'
 import { LOADING_TIMEOUT_MS, PlayerProvider, STALL_THRESHOLD_MS } from '../player/PlayerProvider'
 import type { NativePlayerState } from '../player/playerTypes'
 import { withClientDefaults } from '../test/absClientMock'
+import { SettingsContext } from '../settings/SettingsProvider'
+import { DefaultMobileSettings, type MobileSettings } from '../settings/settingsTypes'
 import PlayerPage from './PlayerPage'
 
 // Force the native branch of PlayerProvider.
@@ -71,7 +73,7 @@ function emit(state: Partial<NativePlayerState> & Pick<NativePlayerState, 'state
   })
 }
 
-function renderPlayer(startSession: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(makeSession()), libraryItem?: Record<string, unknown>) {
+function renderPlayer(startSession: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(makeSession()), libraryItem?: Record<string, unknown>, settings?: MobileSettings) {
   const client = withClientDefaults({
     startSession,
     closeSession: vi.fn().mockResolvedValue(undefined),
@@ -85,15 +87,18 @@ function renderPlayer(startSession: ReturnType<typeof vi.fn> = vi.fn().mockResol
     login: vi.fn(),
     logout: vi.fn()
   }
+  const page = (
+    <PlayerProvider>
+      <MemoryRouter initialEntries={['/player/b1']}>
+        <Routes>
+          <Route path="/player/:itemId" element={<PlayerPage />} />
+        </Routes>
+      </MemoryRouter>
+    </PlayerProvider>
+  )
   const rendered = render(
     <AuthContext.Provider value={authValue}>
-      <PlayerProvider>
-        <MemoryRouter initialEntries={['/player/b1']}>
-          <Routes>
-            <Route path="/player/:itemId" element={<PlayerPage />} />
-          </Routes>
-        </MemoryRouter>
-      </PlayerProvider>
+      {settings ? <SettingsContext.Provider value={{ settings, update: vi.fn() }}>{page}</SettingsContext.Provider> : page}
     </AuthContext.Provider>
   )
   return { startSession, ...rendered }
@@ -729,9 +734,38 @@ describe('PlayerPage sleep timer', () => {
 
     await user.click(screen.getByRole('button', { name: '45m' }))
 
-    expect(nativePlugin.setSleepTimer).toHaveBeenCalledWith({ seconds: 45 * 60 })
+    // No SettingsProvider here, so the defaults (all three behaviours on) go through to native.
+    expect(nativePlugin.setSleepTimer).toHaveBeenCalledWith({ seconds: 45 * 60, shakeReset: true, activityReset: true, fadeOut: true })
     expect(screen.getByRole('button', { name: 'Sleep timer set to 45 minutes' })).toBeInTheDocument()
     expect(screen.queryByTestId('sleep-timer-options')).not.toBeInTheDocument()
+  })
+
+  it('passes the Settings toggles through and marks the Settings default duration', async () => {
+    const user = userEvent.setup()
+    const settings = { ...DefaultMobileSettings, sleepTimerDefaultMs: 20 * 60000, sleepTimerShakeReset: false, sleepTimerFadeOut: false }
+    renderPlayer(undefined, undefined, settings)
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 0, playWhenReady: true })
+
+    await user.click(screen.getByRole('button', { name: 'Set a sleep timer' }))
+    // 20 is not in the fixed list: it is offered, and marked as the default.
+    const twenty = screen.getByRole('button', { name: '20m' })
+    expect(twenty).toHaveAttribute('data-default', 'true')
+    expect(screen.getByRole('button', { name: '15m' })).not.toHaveAttribute('data-default')
+
+    await user.click(twenty)
+    expect(nativePlugin.setSleepTimer).toHaveBeenCalledWith({ seconds: 20 * 60, shakeReset: false, activityReset: true, fadeOut: false })
+  })
+
+  it('marks a default that is already in the list without duplicating it', async () => {
+    const user = userEvent.setup()
+    renderPlayer(undefined, undefined, { ...DefaultMobileSettings, sleepTimerDefaultMs: 30 * 60000 })
+    await settleLoaded()
+    emit({ state: 'playing', currentTime: 0, playWhenReady: true })
+
+    await user.click(screen.getByRole('button', { name: 'Set a sleep timer' }))
+    expect(screen.getAllByRole('button', { name: '30m' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: '30m' })).toHaveAttribute('data-default', 'true')
   })
 
   it('clears the timer from the Off choice', async () => {
