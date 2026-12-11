@@ -14,7 +14,15 @@ export interface AbsAudioPlayerLoadOptions {
    * Distinct from `session`, which is the server's playback session: native has no other source
    * for these. Optional so an older caller still loads, just with a blank notification. */
   metadata?: NowPlayingMetadata
+  /** Hands ABS progress sync for `session.id` to native (`ProgressSyncer.kt`): native POSTs
+   * `/api/session/:id/sync` itself while playing and on pause/end/error/stop/app exit, because a
+   * backgrounded WebView is frozen and its JS timer never fires. Only for a real server session. */
+  syncProgress?: boolean
 }
+
+/** `getState()` result: the snapshot plus, when native knows it, the library item of the loaded
+ * (or recovered) session -- `itemId` there is the native SESSION id. */
+export type NativeStateResult = PlayerSnapshot & { libraryItemId?: string }
 
 /**
  * Typed contract for the Capacitor bridge to the native (Kotlin/ExoPlayer) audio player,
@@ -35,7 +43,7 @@ export interface AbsAudioPlayerPlugin {
    * background on Android 12+. Native releases it anyway if no `load()` arrives in time. */
   stop(options?: { keepForeground?: boolean }): Promise<void>
   setSleepTimer(options: { seconds: number | null }): Promise<void>
-  getState(): Promise<PlayerSnapshot>
+  getState(): Promise<NativeStateResult>
   addListener(event: 'playerState', listener: (state: NativePlayerState) => void): Promise<PluginListenerHandle>
 }
 

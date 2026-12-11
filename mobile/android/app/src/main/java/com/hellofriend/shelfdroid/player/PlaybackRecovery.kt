@@ -21,7 +21,7 @@ object PlaybackRecovery {
         val live = session ?: return null
         return StoredPlaybackState(
             sessionId = live.id,
-            libraryItemId = live.id,
+            libraryItemId = live.libraryItemId.ifBlank { live.id },
             sessionJson = PlaybackStateStore.sessionToJson(live),
             positionMs = snapshot.currentTimeMs,
             rate = snapshot.rate,

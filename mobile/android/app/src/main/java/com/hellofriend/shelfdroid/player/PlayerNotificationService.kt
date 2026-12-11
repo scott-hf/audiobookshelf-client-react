@@ -109,6 +109,10 @@ class PlayerNotificationService : Service() {
     private var accessToken: String = ""
     private var serverUrl: String = ""
 
+    /** Native ABS progress sync (see [ProgressSyncer]): JS cannot sync while its WebView is frozen. */
+    private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val progressSyncer = ProgressSyncer(OkHttpSyncTransport(), syncExecutor, android.os.SystemClock::elapsedRealtime)
+
     /** Title/author/cover of the loaded book, as JS supplied them with `load()`; blank before the
      * first load. Main thread only, like everything that reads it. */
     private var sessionMetadata = SessionMetadata()
@@ -315,7 +319,9 @@ class PlayerNotificationService : Service() {
       User-callable methods -- called by plugins/AbsAudioPlayer.kt.
      */
 
-    fun load(session: PlaybackSession, accessToken: String, serverUrl: String) {
+    /** [syncProgress]: JS handed ABS progress sync for this (real, server-side) session to native. */
+    fun load(session: PlaybackSession, accessToken: String, serverUrl: String, syncProgress: Boolean = false) {
+        progressSyncer.bind(if (syncProgress && serverUrl.isNotBlank()) SyncTarget(session.id, serverUrl, accessToken) else null)
         if (session.audioTracks.isEmpty()) {
             Log.e(tag, "load: session ${session.id} has no audio tracks")
             applyReducerResult(
@@ -610,6 +616,8 @@ class PlayerNotificationService : Service() {
      * ([foregroundReleaseRunnable]) releases it if the follow-up `load()` never comes. */
     @Suppress("DEPRECATION")
     fun stop(keepForeground: Boolean = false) {
+        progressSyncer.flush(globalPositionMs())
+        progressSyncer.bind(null)
         endPlayback()
         stateEmitter?.onPlayerState(lastSnapshot)
         stateStore.clear()
@@ -659,6 +667,9 @@ class PlayerNotificationService : Service() {
             nowMs = System.currentTimeMillis()
         )
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
+        // The WebView dies with the task, so this is the only chance to tell the server.
+        finalState?.let { progressSyncer.flushBlocking(it.positionMs, TASK_REMOVED_SYNC_WAIT_MS) }
+        progressSyncer.bind(null)
         if (::player.isInitialized) {
             // Detached so a late listener event cannot run `persistRecoveryState` (whose IDLE branch
             // clears the store) after the final write below.
@@ -681,6 +692,7 @@ class PlayerNotificationService : Service() {
     fun applyReducerResult(result: ReducerResult, isTick: Boolean = false) {
         lastSnapshot = result.snapshot
         stateEmitter?.onPlayerState(result.snapshot)
+        progressSyncer.observe(result.snapshot)
         if (isTick) {
             // Periodic position refresh: the media session extrapolates position from its last
             // state + speed and widgets only show play/pause, so skip both. Keep the recovery
@@ -779,6 +791,8 @@ class PlayerNotificationService : Service() {
     }
 
     private companion object {
+        /** Main-thread wait for the final sync in onTaskRemoved (well under the service ANR limit). */
+        const val TASK_REMOVED_SYNC_WAIT_MS = 2_000L
         val NAVIGATION_COMMANDS = intArrayOf(
             Player.COMMAND_SEEK_TO_NEXT,
             Player.COMMAND_SEEK_TO_PREVIOUS,
@@ -792,6 +806,7 @@ class PlayerNotificationService : Service() {
         sleepCheckHandler.removeCallbacks(sleepCheckRunnable)
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
         serviceScope.cancel()
+        syncExecutor.shutdown() // queued syncs still run; nothing new is accepted
         if (::player.isInitialized) player.release()
         if (::mediaSession.isInitialized) mediaSession.release()
         super.onDestroy()

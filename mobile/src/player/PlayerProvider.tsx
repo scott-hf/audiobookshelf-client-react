@@ -4,7 +4,7 @@ import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useSt
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { useAuth } from '../auth/AuthProvider'
 import { useDownloads } from '../downloads/DownloadProvider'
-import AbsAudioPlayerNative from '../native/absAudioPlayerPlugin'
+import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudioPlayerPlugin'
 import CastNative from '../native/castPlugin'
 import { createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
@@ -135,6 +135,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [state])
 
   const progressSyncRef = useRef<NativeProgressSync | null>(null)
+  /** Position native restored from PlaybackStateStore on cold start, keyed by library item. */
+  const recoveredPositionRef = useRef<{ libraryItemId: string; currentTime: number } | null>(null)
   const itemIdRef = useRef<string | null>(null)
   /**
    * Incremented by every `play()` and `close()` so an in-flight native `play()` can detect that
@@ -301,8 +303,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // needs the async round trip to the native side to observe state restored before any
     // `playerState` event has fired yet.
     AbsAudioPlayerNative.getState()
-      .then((snapshot: PlayerSnapshot) => {
+      .then(({ libraryItemId, ...snapshot }: NativeStateResult) => {
         if (cancelled || snapshot.status === 'idle' || !snapshot.itemId) return
+        // Remembered so re-opening this item resumes from max(server, recovered): after the app was
+        // swiped away the native position may be newer than anything the server received.
+        if (libraryItemId) recoveredPositionRef.current = { libraryItemId, currentTime: snapshot.currentTime }
         itemIdRef.current = snapshot.itemId
         setState(snapshot)
         setRateState(snapshot.rate)
@@ -376,7 +381,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       await replayUnsyncedOfflineProgress(client, session.id, itemId, session.currentTime)
       // Returned rather than assigned to progressSyncRef so the caller can drop it (closing the
       // session) if this play() attempt was superseded while the request was in flight.
-      return { sessionId: session.id, sync: createNativeProgressSync(client, session.id), serverCurrentTime: session.currentTime }
+      return { sessionId: session.id, sync: createNativeProgressSync(client, session.id, { delegatedToNative: true }), serverCurrentTime: session.currentTime }
     } catch (error) {
       // A server that answered with a 4xx (401 after the client's own token refresh failed, 403,
       // 404) is not "offline": playing unsynced would hide a real auth/permission problem.
@@ -389,12 +394,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number, manifest: LocalManifest | null, itemId: string): Promise<void> {
+  async function loadOfflineTracks(sessionId: string, tracks: LocalTrack[], currentTime: number, manifest: LocalManifest | null, itemId: string, syncProgress: boolean): Promise<void> {
     if (!nativePlayer) return
     const chapters = manifest?.chapters
     await nativePlayer.load({
+      // Native syncs a real server session itself (silently retrying while offline); an unsynced
+      // `offline:` session has nothing server-side to sync to.
+      syncProgress,
       session: {
         id: sessionId,
+        libraryItemId: itemId,
         currentTime,
         audioTracks: tracks.map((track) => ({ index: track.index, contentUrl: track.contentUrl, duration: track.duration })),
         // A streamed session already carries the server's chapters; without these an offline load
@@ -416,6 +425,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       // Claim this generation first so any already-running play() sees itself superseded.
       const generation = ++playGenerationRef.current
       setActionError(null)
+
+      // Consumed once: a position native recovered on cold start for THIS item wins over an older
+      // server position (resumeAt is already max-ed against the server below).
+      const recovered = recoveredPositionRef.current
+      recoveredPositionRef.current = null
+      if (recovered && recovered.libraryItemId === itemId) resumeAt = Math.max(resumeAt, recovered.currentTime)
 
       const local = localItems.find((entry) => entry.libraryItemId === itemId)
       const manifest = parseLocalManifest(local)
@@ -468,7 +483,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
           // max(server, local), not "prefer the server": after offline listening the server is
           // stale and preferring it would rewind the user, then overwrite their real progress.
-          await loadOfflineTracks(sessionId, source.tracks, Math.max(resumeAt, resolveOfflineStartTime(serverCurrentTime, localProgress)), manifest, itemId)
+          await loadOfflineTracks(sessionId, source.tracks, Math.max(resumeAt, resolveOfflineStartTime(serverCurrentTime, localProgress)), manifest, itemId, sync !== null)
           if (generation !== playGenerationRef.current) return await abandon(sync)
 
           // Always populated for offline playback (even with no server session) so a local record
@@ -480,8 +495,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
 
         const started = await client.startSession(itemId, SESSION_START_OPTIONS)
+        // max(server, resumeAt): resumeAt also carries a position native recovered after the app
+        // was killed, which the server may never have received (same rule as the offline path).
         const session = resumeAt > started.currentTime ? { ...started, currentTime: resumeAt } : started
-        const sync = createNativeProgressSync(client, session.id)
+        const sync = createNativeProgressSync(client, session.id, { delegatedToNative: true })
         if (generation !== playGenerationRef.current) return await abandon(sync)
 
         const accessToken = client.getAccessToken()
@@ -489,8 +506,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (!accessToken || !serverUrl) throw new Error('Not authenticated')
 
         progressSyncRef.current = sync
-        await nativePlayer.load({ session, accessToken, serverUrl, metadata: streamNowPlayingMetadata(session, itemId) })
+        await nativePlayer.load({ session: { ...session, libraryItemId: itemId }, accessToken, serverUrl, metadata: streamNowPlayingMetadata(session, itemId), syncProgress: true })
         if (generation !== playGenerationRef.current) return await abandon(sync)
+        // Push the advanced position now (best-effort): native only syncs once listening starts.
+        if (session !== started) void client.syncSession(session.id, { currentTime: session.currentTime, timeListened: 0 }).catch(() => undefined)
 
         // WI-1496 t900 Task 3: only the first track's URL is castable -- multi-track (chaptered)
         // sessions would need a Cast queue to hand off every track, out of this task's scope

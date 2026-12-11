@@ -30,7 +30,16 @@ export interface NativeProgressSync {
  * actually calls `AbsClient.syncSession`/`closeSession`, mirroring `HtmlAudioPlayer`'s internal
  * sync timer but driven by native snapshots instead of an `<audio>` element.
  */
-export function createNativeProgressSync(api: AbsClient, sessionId: string): NativeProgressSync {
+export interface NativeProgressSyncOptions {
+  /** Native (`ProgressSyncer.kt`, enabled by `load({ syncProgress: true })`) sends the periodic and
+   * pause/end/error syncs itself, because Android freezes a backgrounded WebView and this module's
+   * timer with it. Then this object only tracks the position and closes the session; it never
+   * sends `timeListened` (native counts it), so the two can never double-count. */
+  delegatedToNative?: boolean
+}
+
+export function createNativeProgressSync(api: AbsClient, sessionId: string, options: NativeProgressSyncOptions = {}): NativeProgressSync {
+  if (options.delegatedToNative) return createDelegatedProgressSync(api, sessionId)
   let timer: ReturnType<typeof setInterval> | null = null
   let lastSyncedAt = 0
   let lastKnownTime = 0
@@ -96,6 +105,24 @@ export function createNativeProgressSync(api: AbsClient, sessionId: string): Nat
       stopTimer()
       const timeListened = Math.max(0, lastKnownTime - lastSyncedAt)
       await api.closeSession(sessionId, { currentTime: lastKnownTime, timeListened })
+    }
+  }
+}
+
+/** The `delegatedToNative` variant: native owns every `/sync`; JS keeps only the close. The close
+ * carries the position with `timeListened: 0` -- native's own `stop()` flush reports the listening
+ * time, and counting it here as well would double it. */
+function createDelegatedProgressSync(api: AbsClient, sessionId: string): NativeProgressSync {
+  let lastKnownTime = 0
+  return {
+    observe(snapshot: PlayerSnapshot): void {
+      if (snapshot.status !== 'idle') lastKnownTime = snapshot.currentTime
+    },
+    async flush(): Promise<void> {
+      // Native syncs on its own while backgrounded; nothing for a soon-frozen WebView to do.
+    },
+    async close(): Promise<void> {
+      await api.closeSession(sessionId, { currentTime: lastKnownTime, timeListened: 0 })
     }
   }
 }
