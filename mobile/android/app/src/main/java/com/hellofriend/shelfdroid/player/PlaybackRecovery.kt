@@ -13,7 +13,7 @@ object PlaybackRecovery {
     /** The recovery snapshot for a live (state-change or tick) [snapshot], or null when nothing is
      * recoverable: ended/error/idle statuses mean "clear the store", and no session means there is
      * nothing to describe. `shouldResume` records that the player was actually playing. */
-    fun liveState(snapshot: PlayerSnapshot, session: PlaybackSession?, serverUrl: String, nowMs: Long): StoredPlaybackState? {
+    fun liveState(snapshot: PlayerSnapshot, session: PlaybackSession?, serverUrl: String, nowMs: Long, syncProgress: Boolean = false): StoredPlaybackState? {
         when (snapshot.status) {
             PlayerStatus.PLAYING, PlayerStatus.BUFFERING, PlayerStatus.PAUSED -> Unit
             else -> return null
@@ -27,7 +27,8 @@ object PlaybackRecovery {
             rate = snapshot.rate,
             shouldResume = snapshot.status == PlayerStatus.PLAYING,
             serverUrlFingerprint = serverUrl,
-            updatedAt = nowMs
+            updatedAt = nowMs,
+            syncProgress = syncProgress
         )
     }
 
@@ -43,8 +44,8 @@ object PlaybackRecovery {
      * cleared the store on purpose, and a task removal must not resurrect a finished or failed
      * session. `shouldResume` is always false -- playback is being stopped, so a restart must not
      * be treated as "was playing, continue". */
-    fun taskRemovedState(lastSnapshot: PlayerSnapshot, session: PlaybackSession?, livePositionMs: Long, serverUrl: String, nowMs: Long): StoredPlaybackState? {
-        val state = liveState(lastSnapshot, session, serverUrl, nowMs) ?: return null
+    fun taskRemovedState(lastSnapshot: PlayerSnapshot, session: PlaybackSession?, livePositionMs: Long, serverUrl: String, nowMs: Long, syncProgress: Boolean = false): StoredPlaybackState? {
+        val state = liveState(lastSnapshot, session, serverUrl, nowMs, syncProgress) ?: return null
         return state.copy(positionMs = livePositionMs.coerceAtLeast(0), shouldResume = false)
     }
 }

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAbsClient } from '../api/absClient'
 import { normalizeServerUrl, SessionStore } from './session'
 import type { SessionVault } from './vault'
+import { toVaultRefreshResult } from '../native/secureSession'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -138,5 +139,68 @@ describe('SessionStore', () => {
 
     logSpy.mockRestore()
     errorSpy.mockRestore()
+  })
+})
+
+describe('SessionStore with a native refresh owner (vault.refresh)', () => {
+  const stored = { serverUrl: 'https://books.test', accessToken: 'a1', refreshToken: 'r1' }
+  let vault: SessionVault & { refresh: ReturnType<typeof vi.fn> }
+  let fetcher: ReturnType<typeof vi.fn>
+
+  async function restored() {
+    const session = new SessionStore({ vault, fetcher: fetcher as unknown as typeof fetch })
+    await session.restore()
+    return session
+  }
+
+  beforeEach(() => {
+    vault = {
+      read: vi.fn().mockResolvedValue(stored),
+      write: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn()
+    }
+    fetcher = vi.fn()
+  })
+
+  it('adopts the tokens native refreshed (and wrote) without its own /auth/refresh call', async () => {
+    vault.refresh.mockResolvedValue({ status: 'refreshed', session: { ...stored, accessToken: 'a2', refreshToken: 'r2' } })
+    const session = await restored()
+    await expect(session.refresh()).resolves.toBe(true)
+    expect(vault.refresh).toHaveBeenCalledWith('https://books.test', 'a1')
+    expect(session.getAccessToken()).toBe('a2')
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(vault.write).not.toHaveBeenCalled()
+  })
+
+  it('signs out on a rejected refresh and keeps the session when native is unavailable', async () => {
+    vault.refresh.mockResolvedValueOnce({ status: 'unavailable' }).mockResolvedValueOnce({ status: 'rejected' })
+    const session = await restored()
+    await expect(session.refresh()).resolves.toBe(false)
+    expect(session.getState().status).toBe('authenticated')
+    await expect(session.refresh()).resolves.toBe(false)
+    expect(session.getState().status).toBe('unauthenticated')
+    expect(vault.clear).toHaveBeenCalled()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('falls back to its own refresh when the vault cannot refresh', async () => {
+    vault.refresh.mockResolvedValue({ status: 'unsupported' })
+    fetcher.mockResolvedValueOnce(json(refreshResponse))
+    const session = await restored()
+    await expect(session.refresh()).resolves.toBe(true)
+    expect(fetcher).toHaveBeenCalledWith('https://books.test/auth/refresh', expect.objectContaining({ method: 'POST' }))
+    expect(session.getAccessToken()).toBe('new-access')
+  })
+})
+
+describe('toVaultRefreshResult', () => {
+  it('maps native replies, treating a missing bridge or an empty store as "refresh in JS"', async () => {
+    const session = { serverUrl: 'https://books.test', accessToken: 'a2', refreshToken: 'r2' }
+    await expect(toVaultRefreshResult(async () => ({ status: 'refreshed', session }))).resolves.toEqual({ status: 'refreshed', session })
+    await expect(toVaultRefreshResult(async () => ({ status: 'rejected', httpStatus: 401 }))).resolves.toEqual({ status: 'rejected' })
+    await expect(toVaultRefreshResult(async () => ({ status: 'unavailable' }))).resolves.toEqual({ status: 'unavailable' })
+    await expect(toVaultRefreshResult(async () => ({ status: 'nosession' }))).resolves.toEqual({ status: 'unsupported' })
+    await expect(toVaultRefreshResult(() => Promise.reject(new Error('not implemented')))).resolves.toEqual({ status: 'unsupported' })
   })
 })

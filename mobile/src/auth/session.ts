@@ -156,6 +156,27 @@ export class SessionStore {
    * that the credentials themselves are no good counts. */
   async refresh(): Promise<boolean> {
     if (!this.current) return false
+    if (this.vault.refresh) {
+      // Single refresh owner: on Android the native SessionTokenRefresher refreshes for JS AND for
+      // the playback service's background progress sync (which runs while this WebView is
+      // frozen), serialized on one lock against the secure store, so a rotating refresh token is
+      // never spent twice. It has already written the new tokens to the vault.
+      const before = this.current
+      const result = await this.vault.refresh(before.serverUrl, before.accessToken)
+      if (result.status === 'refreshed') {
+        if (this.current !== before) return this.current !== null // logged out / in meanwhile
+        this.current = result.session
+        this.emit()
+        return true
+      }
+      if (result.status === 'rejected') {
+        await this.logout()
+        return false
+      }
+      if (result.status === 'unavailable') return false
+      // 'unsupported': no native owner (web preview, empty store) -- refresh here instead.
+      if (!this.current) return false
+    }
     const { serverUrl, refreshToken } = this.current
     try {
       const response = await this.fetcher(`${serverUrl}/auth/refresh`, {
