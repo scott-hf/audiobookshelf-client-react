@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const native = vi.hoisted(() => ({ isNativePlatform: vi.fn(), shareTextFile: vi.fn() }))
+vi.mock('@capacitor/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@capacitor/core')>()),
+  Capacitor: { isNativePlatform: native.isNativePlatform }
+}))
+vi.mock('../native/absFileSystemPlugin', () => ({ default: { shareTextFile: native.shareTextFile } }))
+
 import { exportLogs, formatLogReport } from './exportLogs'
 import { appendLog, clearLogs, getLogEntries, LOG_STORAGE_KEY, logAppEvent, MAX_LOG_ENTRIES, redact, resetLogBufferForTests } from './logBuffer'
 
@@ -6,6 +14,8 @@ beforeEach(() => {
   window.localStorage.clear()
   resetLogBufferForTests()
   vi.restoreAllMocks()
+  native.isNativePlatform.mockReset().mockReturnValue(false)
+  native.shareTextFile.mockReset().mockResolvedValue({ shared: true })
 })
 
 describe('logBuffer', () => {
@@ -98,5 +108,36 @@ describe('exportLogs', () => {
     expect(click).toHaveBeenCalledTimes(1)
     expect(blob?.size).toBeGreaterThan(0)
     expect(result.bytes).toBe(blob?.size)
+  })
+
+  it('in the Android app shares through the native share sheet, never the WebView paths', async () => {
+    native.isNativePlatform.mockReturnValue(true)
+    appendLog('error', 'boom')
+    const share = vi.fn()
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true })
+    Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true })
+    const createUrl = vi.fn().mockReturnValue('blob:x')
+    URL.createObjectURL = createUrl
+
+    const result = await exportLogs(new Date('2026-01-02T03:04:05Z'))
+
+    expect(result.method).toBe('share')
+    expect(native.shareTextFile).toHaveBeenCalledTimes(1)
+    const options = native.shareTextFile.mock.calls[0][0] as { fileName: string; text: string; mimeType: string }
+    expect(options.fileName).toBe('abs-mobile-logs-2026-01-02T03-04-05-000Z.txt')
+    expect(options.mimeType).toBe('text/plain')
+    expect(options.text).toContain('[ERROR] boom')
+    expect(share).not.toHaveBeenCalled()
+    expect(createUrl).not.toHaveBeenCalled()
+  })
+
+  it('in the Android app surfaces a native share failure instead of a silent download', async () => {
+    native.isNativePlatform.mockReturnValue(true)
+    native.shareTextFile.mockRejectedValue(new Error('No activity to show the share sheet'))
+    const createUrl = vi.fn().mockReturnValue('blob:x')
+    URL.createObjectURL = createUrl
+
+    await expect(exportLogs()).rejects.toThrow('No activity')
+    expect(createUrl).not.toHaveBeenCalled()
   })
 })

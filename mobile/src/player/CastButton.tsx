@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { PluginListenerHandle } from '@capacitor/core'
 import { mergeClasses } from '@/lib/merge-classes'
+import CastNative from '../native/castPlugin'
 import { usePlayer } from './PlayerProvider'
 import { useCastAvailable } from './useCastAvailable'
 
@@ -15,8 +17,27 @@ export default function CastButton({ className }: { className?: string }) {
   const { connectCast, disconnectCast, isCasting, canCast } = usePlayer()
   const available = useCastAvailable()
   const [busy, setBusy] = useState(false)
-  // `isCasting()` reads the handoff controller, not React state: this forces a re-read after a tap.
+  // `isCasting()` reads the handoff controller, not React state: this forces a re-read after a tap
+  // and after a receiver-side disconnect (the handoff's own `disconnected` listener, registered
+  // first, has already cleared its flag when this one runs).
   const [, setTick] = useState(0)
+
+  useEffect(() => {
+    let handle: PluginListenerHandle | undefined
+    let cancelled = false
+    // Deferred so a web preview without the plugin (which may throw synchronously) only rejects.
+    Promise.resolve()
+      .then(() => CastNative.addListener('disconnected', () => setTick((tick) => tick + 1)))
+      .then((h) => {
+        if (cancelled) void h.remove()
+        else handle = h
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      void handle?.remove()
+    }
+  }, [])
 
   if (!available || !canCast()) return null
 

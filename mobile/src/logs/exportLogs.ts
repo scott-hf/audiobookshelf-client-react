@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core'
+import AbsFileSystemNative from '../native/absFileSystemPlugin'
 import { getLogEntries, logAppEvent } from './logBuffer'
 
 export type ExportLogsMethod = 'share' | 'download' | 'cancelled'
@@ -28,16 +30,23 @@ export function logFileName(now: Date = new Date()): string {
 }
 
 /**
- * Builds the log file and hands it to the OS: the Web Share API with a file when the WebView
- * supports it (opens the Android share sheet), else a blob download. No Capacitor Share/Filesystem
- * plugin is installed in this app, so a native sheet is only available where the WebView
- * implements `navigator.share({ files })`.
+ * Builds the log file and hands it to the OS. In the Android app the native
+ * `AbsFileSystem.shareTextFile` opens the system share sheet: Android System WebView implements
+ * neither `navigator.share({ files })` nor blob-anchor downloads, so neither browser path below
+ * would do anything there. A native failure is thrown (the caller reports it), never turned into a
+ * download that silently does nothing. In a browser (dev preview): the Web Share API with a file
+ * when supported, else a blob download.
  */
 export async function exportLogs(now: Date = new Date()): Promise<ExportLogsResult> {
   const text = formatLogReport(now)
   const fileName = logFileName(now)
   const file = new File([text], fileName, { type: 'text/plain' })
   logAppEvent('export-logs', `${file.size} bytes`)
+
+  if (Capacitor.isNativePlatform()) {
+    await AbsFileSystemNative.shareTextFile({ fileName, text, mimeType: 'text/plain', title: 'Audiobookshelf+ logs' })
+    return { method: 'share', fileName, bytes: file.size }
+  }
 
   const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean }
   if (typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [file] })) {

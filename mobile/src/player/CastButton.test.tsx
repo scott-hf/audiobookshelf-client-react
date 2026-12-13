@@ -1,8 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const castNative = vi.hoisted(() => ({ isAvailable: vi.fn() }))
+const castNative = vi.hoisted(() => ({ isAvailable: vi.fn(), addListener: vi.fn() }))
 vi.mock('../native/castPlugin', () => ({ default: castNative }))
 vi.mock('./PlayerProvider', () => ({ usePlayer: vi.fn() }))
 
@@ -25,6 +25,7 @@ function setPlayer(overrides: Partial<Record<'connectCast' | 'disconnectCast' | 
 
 beforeEach(() => {
   castNative.isAvailable.mockResolvedValue({ available: true })
+  castNative.addListener.mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) })
 })
 
 afterEach(() => {
@@ -79,5 +80,20 @@ describe('CastButton', () => {
 
     expect(player.disconnectCast).toHaveBeenCalledTimes(1)
     expect(player.connectCast).not.toHaveBeenCalled()
+  })
+
+  it('re-reads the casting state when the receiver disconnects on its own', async () => {
+    let casting = true
+    setPlayer({ isCasting: vi.fn(() => casting) })
+    render(<CastButton />)
+
+    await screen.findByRole('button', { name: 'Stop casting' })
+    await waitFor(() => expect(castNative.addListener).toHaveBeenCalledWith('disconnected', expect.any(Function)))
+    const onDisconnected = castNative.addListener.mock.calls[0][1] as () => void
+
+    casting = false
+    act(() => onDisconnected())
+
+    expect(await screen.findByRole('button', { name: 'Cast to a device' })).toHaveAttribute('aria-pressed', 'false')
   })
 })

@@ -21,6 +21,10 @@ export interface AbsFileSystemPlugin {
   /** Deletes a `LocalLibraryItem`'s on-disk files (backing `AbsDownloaderPlugin.remove`, called
    * separately since removing local files is a filesystem concern, not a download-queue one). */
   deleteLocalItem(options: { libraryItemId: string }): Promise<void>
+  /** Writes `text` to a cache file named `fileName` and opens the Android share sheet for it
+   * (FileProvider + `ACTION_SEND`). Used by the log export: Android System WebView supports neither
+   * `navigator.share({ files })` nor blob-anchor downloads. Resolves once the sheet is launched. */
+  shareTextFile(options: { fileName: string; text: string; mimeType?: string; title?: string }): Promise<{ shared: boolean }>
 }
 
 /** Native bridge to android/app/.../plugins/AbsFileSystem.kt (Task 2). No web implementation is
