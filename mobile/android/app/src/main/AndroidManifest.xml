@@ -51,11 +51,17 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
+        <!-- Exported for the media-browser intent filter (FND-00466): Android Auto / System UI bind
+             with android.media.browse.MediaBrowserService; onGetRoot allow-lists who may browse. -->
         <service
             android:name=".player.PlayerNotificationService"
-            android:exported="false"
+            android:exported="true"
             android:stopWithTask="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
 
         <!-- Android Auto support (WI-1496 t900 Task 1). -->
         <meta-data

@@ -3,23 +3,29 @@ package com.hellofriend.shelfdroid.player
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
+import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
 import com.hellofriend.shelfdroid.MediaPlayerWidget
 import com.hellofriend.shelfdroid.PlayerCommand
+import com.hellofriend.shelfdroid.managers.DbManager
 import com.hellofriend.shelfdroid.managers.SleepTimerManager
 import com.hellofriend.shelfdroid.managers.SleepTimerOptions
 import com.hellofriend.shelfdroid.managers.SleepTimerResetWatcher
@@ -50,13 +56,18 @@ import kotlinx.coroutines.cancel
 /**
  * Foreground service owning the ExoPlayer instance, MediaSessionCompat, and playback
  * notification. Adapted (not ported verbatim) from the donor app's 2200-line
- * `PlayerNotificationService.kt`: this milestone strips database/downloader/cast/widget/
- * browse-tree/Android-Auto and MediaSessionConnector-driven queue navigation entirely, wiring
- * the media session's playback state and callback manually instead. Accepts exactly one
- * already-resolved [PlaybackSession] per `load()` call (from the Task 1 TS contract), never
- * resolves one itself.
+ * `PlayerNotificationService.kt`: this milestone strips database/downloader/cast and
+ * MediaSessionConnector-driven queue navigation entirely, wiring the media session's playback
+ * state and callback manually instead. Accepts exactly one already-resolved [PlaybackSession]
+ * per `load()` call (from the Task 1 TS contract), never resolves one itself.
+ *
+ * It is also the app's `MediaBrowserServiceCompat` (FND-00466): Android Auto, System UI and the
+ * Assistant connect through the `android.media.browse.MediaBrowserService` intent filter, get
+ * this service's session token, and browse [BrowseCatalog] (offline catalog first, cached ABS
+ * shelves once JS supplies them). The in-app Capacitor plugin still binds with a plain intent and
+ * gets [LocalBinder]; see [onBind].
  */
-class PlayerNotificationService : Service() {
+class PlayerNotificationService : MediaBrowserServiceCompat() {
     private val tag = "PlayerNotificationService"
     private val binder = LocalBinder()
 
@@ -69,37 +80,99 @@ class PlayerNotificationService : Service() {
 
     var stateEmitter: PlaybackStateEmitter? = null
 
-    /** Android Auto browse tree (WI-1496 t900 Task 1). Null until the JS side supplies a
-     * [BrowseRepository] (cached ABS shelves + t800's offline catalog) via [setBrowseRepository]
-     * -- browsing/voice search are unavailable before that first call, same as any other
-     * cache-dependent feature. */
-    private var browseTree: BrowseTree? = null
+    /** Android Auto browse catalog (WI-1496 t900 Task 1, FND-00466). Offline-first: the
+     * `DbManager` offline catalog (the same `shelfdroid_db` directory the download plugins use)
+     * is always browsable, with no JS and no network; the JS side's cached ABS shelves join it
+     * via [setBrowseRepository]. Lazy because the context is only attached after construction. */
+    private val browseCatalog by lazy {
+        val dbDir = java.io.File(applicationContext.filesDir, "shelfdroid_db")
+        BrowseCatalog(OfflineBrowseRepository { DbManager(dbDir).localItems() })
+    }
+
+    /** `onLoadChildren`/`onSearch` work (offline catalog file reads, shelf callbacks) runs here,
+     * never on the main thread; results are posted back to [mainHandler]. */
+    private val browseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /** Notified when Android Auto resolves a browse/search request to an already-known/cached
      * mediaId. This service never loads it itself (see [load]'s doc note); forwards to the JS
      * bridge, which owns ABS session-resolution + `load()`, exactly like any other play action. */
+    @Volatile
     var playbackRequestListener: PlaybackRequestListener? = null
-        set(value) {
-            field = value
-            mediaSessionPlaybackPreparer = browseTree?.let { tree -> value?.let { MediaSessionPlaybackPreparer(tree, it) } }
-        }
 
-    private var mediaSessionPlaybackPreparer: MediaSessionPlaybackPreparer? = null
-
+    /** Supplies the JS side's cached ABS shelves (merged after the offline catalog) and tells
+     * connected browsers (Android Auto) to reload. */
     fun setBrowseRepository(repository: BrowseRepository) {
-        val tree = BrowseTree(repository)
-        browseTree = tree
-        mediaSessionPlaybackPreparer = playbackRequestListener?.let { MediaSessionPlaybackPreparer(tree, it) }
+        browseCatalog.setShelves(repository)
+        notifyChildrenChanged(BrowseTree.ROOT)
     }
 
+    /** Over the tree the browser last loaded, so a tapped id resolves against what Auto showed. */
+    private fun playbackPreparer(): MediaSessionPlaybackPreparer? =
+        playbackRequestListener?.let { MediaSessionPlaybackPreparer(browseCatalog.tree(), it) }
+
     /** Called from [MediaSessionCallback.onPlayFromMediaId]. No-op (returns false) until
-     * [setBrowseRepository] and [playbackRequestListener] have both been set. */
+     * [playbackRequestListener] has been set. */
     fun preparePlaybackFromMediaId(mediaId: String): Boolean =
-        mediaSessionPlaybackPreparer?.onPrepareFromMediaId(mediaId) ?: false
+        playbackPreparer()?.onPrepareFromMediaId(mediaId) ?: false
 
     /** Called from [MediaSessionCallback.onPlayFromSearch] (Android Auto voice search). */
     fun preparePlaybackFromSearch(query: String): Boolean =
-        mediaSessionPlaybackPreparer?.onPrepareFromSearch(query) ?: false
+        playbackPreparer()?.onPrepareFromSearch(query) ?: false
+
+    /** Allow-listed hosts (Android Auto, System UI, ...) browse the catalog; any other caller gets
+     * an empty root (see [BrowseAccess]). Never null, so every caller can at least connect. */
+    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot =
+        BrowserRoot(BrowseAccess.rootIdFor(clientPackageName, clientUid, Process.myUid()), browserRootExtras())
+
+    override fun onLoadChildren(parentId: String, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
+        answerOffMainThread(result) { browseCatalog.loadChildren(parentId) }
+    }
+
+    override fun onSearch(query: String, extras: Bundle?, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
+        answerOffMainThread(result) { browseCatalog.search(query) }
+    }
+
+    /** Detaches [result], resolves [items] on [browseExecutor], and sends the mapped list (null =
+     * unknown id or a failed read, which the browser treats as an error) back on the main thread. */
+    private fun answerOffMainThread(
+        result: Result<MutableList<MediaBrowserCompat.MediaItem>>,
+        items: () -> List<BrowseItem>?
+    ) {
+        result.detach()
+        try {
+            browseExecutor.execute {
+                val mapped = try {
+                    items()?.mapTo(mutableListOf()) { it.toMediaItem() }
+                } catch (e: Exception) {
+                    Log.w(tag, "browse read failed: ${e.message}")
+                    null
+                }
+                mainHandler.post { result.sendResult(mapped) }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            result.sendResult(null) // service is being destroyed
+        }
+    }
+
+    private fun BrowseItem.toMediaItem(): MediaBrowserCompat.MediaItem {
+        val description = MediaDescriptionCompat.Builder()
+            .setMediaId(mediaId)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .build()
+        val flags = if (isPlayable) MediaBrowserCompat.MediaItem.FLAG_PLAYABLE else MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
+        return MediaBrowserCompat.MediaItem(description, flags)
+    }
+
+    /** Android Auto content-style hints (list rows for both containers and books) and the
+     * browse-search flag that routes Auto's search box to [onSearch]. */
+    private fun browserRootExtras(): Bundle = Bundle().apply {
+        putBoolean(BROWSER_SEARCH_SUPPORTED, true)
+        putBoolean(CONTENT_STYLE_SUPPORTED, true)
+        putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST_ITEM)
+        putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST_ITEM)
+    }
 
     lateinit var player: ExoPlayer
         private set
@@ -260,12 +333,19 @@ class PlayerNotificationService : Service() {
         fun getService(): PlayerNotificationService = this@PlayerNotificationService
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    /** A media-browser connection (Android Auto etc.) binds with [SERVICE_INTERFACE] and gets the
+     * browser binder; the in-app plugin binds with a plain explicit intent and gets [LocalBinder]. */
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else binder
 
     /** Routes the home-screen widget's explicit service `PendingIntent`s (WI-1496 t900 Task 2)
      * to the existing play/pause/jump command surface -- [MediaPlayerWidget.commandFor] is the
      * single source of truth for action-string -> command mapping. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            handleMediaButtonStart(intent)
+            return START_NOT_STICKY
+        }
         when (MediaPlayerWidget.commandFor(intent?.action)) {
             PlayerCommand.PLAY_PAUSE -> if (player.isPlaying) pause() else play()
             PlayerCommand.JUMP_BACK -> jumpBackward()
@@ -273,6 +353,49 @@ class PlayerNotificationService : Service() {
             null -> Unit
         }
         return START_NOT_STICKY
+    }
+
+    /** Being a media-browser service makes `MediaButtonReceiver` (the session's media-button
+     * receiver, used once the process is gone) resolve to this service and start it with
+     * `startForegroundService`, which obliges a `startForeground()` within seconds or the system
+     * kills the app. So: enter the foreground with a placeholder, dispatch the button to the
+     * session, and leave again unless that actually started playback (whose own notification then
+     * replaces the placeholder under the same id). */
+    @Suppress("DEPRECATION")
+    private fun handleMediaButtonStart(intent: Intent) {
+        val wasPlaying = playbackIntended()
+        if (!wasPlaying) enterForegroundWithPlaceholder()
+        MediaButtonReceiver.handleIntent(mediaSession, intent)
+        if (!wasPlaying && !playbackIntended()) {
+            // play() on an empty player (nothing loaded since the process died) still flips
+            // playWhenReady; clear it so the next load() does not start on its own.
+            if (::player.isInitialized) player.playWhenReady = false
+            stopForeground(true)
+            if (currentSession == null) stopSelf()
+        }
+    }
+
+    /** Playing, or about to: play intent on a player that actually holds media. */
+    private fun playbackIntended(): Boolean =
+        ::player.isInitialized && player.playWhenReady && player.mediaItemCount > 0
+
+    private fun enterForegroundWithPlaceholder() {
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(com.google.android.exoplayer2.ui.R.drawable.exo_notification_small_icon)
+            .setContentTitle(NOTIFICATION_CHANNEL_NAME)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(tag, "media-button startForeground refused: ${e.message}")
+        } catch (e: SecurityException) {
+            Log.w(tag, "media-button startForeground not permitted: ${e.message}")
+        }
     }
 
     override fun onCreate() {
@@ -296,6 +419,8 @@ class PlayerNotificationService : Service() {
             )
             isActive = true
         }
+        // Media-browser clients (Android Auto) control playback through this same session.
+        sessionToken = mediaSession.sessionToken
 
         val resolvedChannelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             createNotificationChannel()
@@ -324,6 +449,9 @@ class PlayerNotificationService : Service() {
 
         initializePlayer()
         restoreRecoveryState()
+        // A browser that connects before any player event must already see the play-from-id/search
+        // actions, or Android Auto renders the catalog as untappable.
+        updateMediaSessionPlaybackState(lastSnapshot)
     }
 
     /** Reads any [PlaybackStateStore] entry written by a prior instance of this service (this
@@ -850,7 +978,8 @@ class PlayerNotificationService : Service() {
         }
         var actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_FAST_FORWARD or
-            PlaybackStateCompat.ACTION_REWIND or PlaybackStateCompat.ACTION_STOP
+            PlaybackStateCompat.ACTION_REWIND or PlaybackStateCompat.ACTION_STOP or
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
         // Lock screen / Android Auto / headset previous+next are chapters, offered only when there are some.
         if (::player.isInitialized && !currentChapters().isEmpty) {
             actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
@@ -866,6 +995,15 @@ class PlayerNotificationService : Service() {
     private companion object {
         /** Main-thread wait for the final sync in onTaskRemoved (well under the service ANR limit). */
         const val TASK_REMOVED_SYNC_WAIT_MS = 2_000L
+
+        // Media-browser root extras understood by Android Auto / Automotive (string keys per the
+        // Android for Cars media docs; androidx.media 1.7 has no constants for them).
+        const val BROWSER_SEARCH_SUPPORTED = "android.media.browse.SEARCH_SUPPORTED"
+        const val CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
+        const val CONTENT_STYLE_BROWSABLE_HINT = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
+        const val CONTENT_STYLE_PLAYABLE_HINT = "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT"
+        const val CONTENT_STYLE_LIST_ITEM = 1
+
         val NAVIGATION_COMMANDS = intArrayOf(
             Player.COMMAND_SEEK_TO_NEXT,
             Player.COMMAND_SEEK_TO_PREVIOUS,
@@ -881,6 +1019,7 @@ class PlayerNotificationService : Service() {
         foregroundReleaseHandler.removeCallbacks(foregroundReleaseRunnable)
         serviceScope.cancel()
         syncExecutor.shutdown() // queued syncs still run; nothing new is accepted
+        browseExecutor.shutdown()
         if (::player.isInitialized) player.release()
         if (::mediaSession.isInitialized) mediaSession.release()
         super.onDestroy()

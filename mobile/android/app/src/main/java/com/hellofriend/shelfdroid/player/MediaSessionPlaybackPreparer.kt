@@ -5,10 +5,11 @@ package com.hellofriend.shelfdroid.player
  * search) against a [BrowseTree] (WI-1496 t900 Task 1).
  *
  * Adapted from the donor app's `MediaSessionConnector`-based `MediaSessionPlaybackPreparer.kt` --
- * this repo has neither the `exoplayer-mediasession` extension nor a `MediaBrowserServiceCompat`
- * (out of this task's 6-file scope), so this class does not implement
- * `MediaSessionConnector.PlaybackPreparer`; it is a plain resolver any future
- * `MediaSessionCompat.Callback`/`MediaBrowserServiceCompat` wiring can call into.
+ * this repo has no `exoplayer-mediasession` extension, so this class does not implement
+ * `MediaSessionConnector.PlaybackPreparer`; it is a plain resolver. [MediaSessionCallback]'s
+ * `onPlayFromMediaId`/`onPlayFromSearch` reach it through
+ * [PlayerNotificationService.preparePlaybackFromMediaId]/[PlayerNotificationService.preparePlaybackFromSearch],
+ * over the same [BrowseCatalog] tree the service's media-browser `onLoadChildren` serves (FND-00466).
  *
  * [PlayerNotificationService] never resolves its own catalog (see that class's doc note: it
  * accepts exactly one already-resolved `PlaybackSession` per `load()` call) -- so a resolved

@@ -64,7 +64,9 @@ Every row carries one of exactly three dispositions: `implemented`,
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
 | Browse tree (libraries/items) | implemented | t900 Task 1 (`BrowseTree.kt`, `MediaSessionPlaybackPreparer.kt`) |
-| Connectable `MediaBrowserServiceCompat` host | deferred after v1 | FND-00466 |
+| Connectable `MediaBrowserServiceCompat` host | implemented | WI-3940 t2400 (FND-00466): `PlayerNotificationService` extends `MediaBrowserServiceCompat`, exported with the `android.media.browse.MediaBrowserService` intent filter; `onGetRoot` allow-lists Android Auto/Automotive/System UI/Assistant (`BrowseAccess`, others get an empty root); `onLoadChildren`/`onSearch` serve `BrowseCatalog` off the main thread. JVM-tested (`BrowseTreeBrowserServiceTest`); on-device Auto/DHU proof is t9100 |
+| Offline-first browse (Downloads without JS/network) | implemented | `OfflineBrowseRepository` reads the `DbManager` offline catalog; JS shelves (`setBrowseRepository`) merge in after it via `OfflineFirstBrowseRepository` -- nothing calls `setBrowseRepository` yet, so Continue Listening / Libraries stay empty in Auto until the plugin supplies shelves |
+| Play from a browse tap / voice search | deferred after v1 | Resolved natively (`MediaSessionPlaybackPreparer`, play-from-id/search actions advertised), but no `PlaybackRequestListener` is set by `AbsAudioPlayer` and JS has no handler, so a tap is not yet played -- finding filed by WI-3940 t2400 |
 | Browse-grouping limit / series sequence order preferences | deferred after v1 | Depends on the above; no destination finding filed yet |
 
 ## Chromecast
