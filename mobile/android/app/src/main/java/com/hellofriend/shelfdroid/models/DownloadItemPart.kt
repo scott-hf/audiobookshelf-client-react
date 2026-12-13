@@ -30,5 +30,8 @@ data class DownloadItemPart(
     var state: String = "queued",
     var retryCount: Int = 0,
     /** Track duration in seconds as reported by the server session; `0` when unknown. */
-    var duration: Double = 0.0
+    var duration: Double = 0.0,
+    /** `content://` URI of this track once the book was published to a SAF folder; not persisted
+     * (the manifest of the local library row carries it from then on). */
+    var publishedUri: String? = null
 )

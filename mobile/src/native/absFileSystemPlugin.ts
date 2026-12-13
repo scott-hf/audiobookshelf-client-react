@@ -15,8 +15,9 @@ export interface AbsFileSystemPlugin {
    * "Capacitor can't marshal a bare array" constraint as `AbsDownloaderPlugin.listQueue()`. */
   listLocalItems(): Promise<{ items: LocalLibraryItem[] }>
   /** Opens the OS's SAF folder picker so the user can choose where downloads are stored; returns
-   * the persisted tree URI (already granted `takePersistableUriPermission` on the native side). */
-  chooseDownloadFolder(): Promise<{ folderUri: string } | null>
+   * the persisted tree URI (already granted `takePersistableUriPermission` on the native side).
+   * A cancelled picker resolves `{ folderUri: null }` (Capacitor cannot resolve a bare null). */
+  chooseDownloadFolder(): Promise<{ folderUri: string | null } | null>
   /** Deletes a `LocalLibraryItem`'s on-disk files (backing `AbsDownloaderPlugin.remove`, called
    * separately since removing local files is a filesystem concern, not a download-queue one). */
   deleteLocalItem(options: { libraryItemId: string }): Promise<void>

@@ -41,5 +41,14 @@ data class DownloadItem(
     var ebookPath: String? = null,
     /** Chapter list as a JSON array string (`[{id,start,end,title}]`); null when unknown. */
     var chaptersJson: String? = null,
+    /** SAF tree URI the user chose as the download destination, captured at enqueue time. The
+     * finished book is copied under it; null = app-private storage. Cleared at enqueue when the
+     * grant is lost (see [notice]). */
+    var safTreeUri: String? = null,
+    /** `content://` folder the finished book was published to under [safTreeUri]; null until then. */
+    var safFolderUri: String? = null,
+    /** User-facing note about the storage destination (fell back to app storage). Not persisted;
+     * forwarded on the bridge events so the UI can tell the user. */
+    var notice: String? = null,
     val parts: MutableList<DownloadItemPart> = mutableListOf()
 )

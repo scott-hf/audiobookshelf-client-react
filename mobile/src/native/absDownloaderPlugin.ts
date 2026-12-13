@@ -23,6 +23,10 @@ export interface AbsDownloaderEnqueueOptions {
    * ebook. The native side fetches it best-effort after the audio parts and records it in the
    * manifest as `ebookPath`; a failure never fails the book. Optional/additive. */
   ebookPath?: string
+  /** SAF tree URI of the user's chosen download folder (`MobileSettings.downloadFolderUri`). The
+   * native side copies the finished book under it, or falls back to app storage (and says so in
+   * the result's `notice`) when the persisted grant is gone. Optional/additive. */
+  safFolderUri?: string
   /** Best-effort presentation metadata stored in the offline manifest. Optional/additive. */
   metadata?: {
     author?: string
@@ -40,7 +44,9 @@ export interface AbsDownloaderEnqueueOptions {
  * `absAudioPlayerPlugin.ts` used -- the native implementation is out of scope for this dispatch.
  */
 export interface AbsDownloaderPlugin {
-  enqueue(options: AbsDownloaderEnqueueOptions): Promise<{ id: string }>
+  /** `notice` is set when the requested destination could not be used (e.g. the SAF folder
+   * permission was lost) and the book goes to app storage instead. */
+  enqueue(options: AbsDownloaderEnqueueOptions): Promise<{ id: string; notice?: string }>
   pause(options: { id: string }): Promise<void>
   resume(options: { id: string }): Promise<void>
   cancel(options: { id: string }): Promise<void>

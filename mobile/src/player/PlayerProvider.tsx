@@ -7,7 +7,7 @@ import { useDownloads } from '../downloads/DownloadProvider'
 import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudioPlayerPlugin'
 import CastNative from '../native/castPlugin'
 import { autoPlayAction, buildAutoBrowseShelves } from './autoBrowse'
-import { createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
+import { buildCastSource, createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer, type SleepTimerOptions } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
@@ -92,9 +92,15 @@ export interface PlayerContextValue {
   jumpBackward: (seconds?: number) => void
   setSleepTimer: (seconds: number | null, options?: SleepTimerOptions) => void
   /** No-op on the web/dev-preview path -- Chromecast handoff (WI-1496 t900 Task 3) only applies
-   * to the native player. `connectCast` is a no-op if nothing is currently loaded. */
+   * to the native player. `connectCast` is a no-op if nothing castable is loaded; it opens the
+   * system Cast device picker when no Cast session is connected yet. */
   connectCast: () => Promise<void>
+  /** Ends casting; native playback resumes at the last Cast position. */
+  disconnectCast: () => Promise<void>
   isCasting: () => boolean
+  /** Whether a Cast control should be offered: a streamed session is loaded on the native player
+   * (offline downloads are not castable -- the receiver cannot read device files). */
+  canCast: () => boolean
 }
 
 export const PlayerContext = createContext<PlayerContextValue | null>(null)
@@ -541,18 +547,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // Push the advanced position now (best-effort): native only syncs once listening starts.
         if (session !== started) void client.syncSession(session.id, { currentTime: session.currentTime, timeListened: 0 }).catch(() => undefined)
 
-        // WI-1496 t900 Task 3: only the first track's URL is castable -- multi-track (chaptered)
-        // sessions would need a Cast queue to hand off every track, out of this task's scope
-        // (see report GAPS). Single-track sessions (the common case) hand off correctly.
-        const firstTrack = [...session.audioTracks].sort((a, b) => a.index - b.index)[0]
-        castSourceRef.current = firstTrack
-          ? {
-              contentUrl: /^https?:\/\//.test(firstTrack.contentUrl) ? firstTrack.contentUrl : `${serverUrl}${firstTrack.contentUrl}`,
-              contentType: 'audio/mpeg',
-              title: itemId,
-              accessToken
-            }
-          : null
+        // WI-3940 t2500 (FND-00467): every track, in index order, so a multi-file book casts as a
+        // Cast queue whose whole-book time matches the native player's (`buildCastSource`).
+        castSourceRef.current = buildCastSource({
+          tracks: session.audioTracks,
+          serverUrl,
+          accessToken,
+          title: streamNowPlayingMetadata(session, itemId).title ?? itemId
+        })
         await nativePlayer.play()
       } catch (error) {
         // A superseded attempt must not clobber the newer attempt's state or surface its failure.
@@ -657,12 +659,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     seek(Math.max(0, stateRef.current.currentTime - seconds))
   }
 
+  /** A failed handoff (device picker dismissed, receiver unreachable) has already put native
+   * playback back; the reason is surfaced like any other rejected transport command. */
   async function connectCast(): Promise<void> {
-    await castHandoff?.connectCast()
+    if (!castHandoff) return
+    setActionError(null)
+    try {
+      await castHandoff.connectCast()
+    } catch (error) {
+      setActionError(errorMessage(error, 'Could not start casting'))
+    }
+  }
+
+  async function disconnectCast(): Promise<void> {
+    await runNativeCommand(castHandoff?.disconnectCast() ?? Promise.resolve(), 'Could not stop casting')
   }
 
   function isCasting(): boolean {
     return castHandoff?.isCasting() ?? false
+  }
+
+  /** WI-3940 t2500: false for offline downloads (a receiver cannot fetch on-device files) and when
+   * nothing is loaded -- a Cast control must be hidden, not shown and failing, in that case. */
+  function canCast(): boolean {
+    return castHandoff?.canCast() ?? false
   }
 
   function setSleepTimer(seconds: number | null, options?: SleepTimerOptions): void {
@@ -675,7 +695,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const visibleState = useMemo<PlayerState>(() => (actionError && !state.error ? { ...state, error: actionError } : state), [state, actionError])
 
   const value = useMemo<PlayerContextValue>(
-    () => ({ state: visibleState, stalled, rate, play, pause, resume, seek, close, setRate, jumpForward, jumpBackward, setSleepTimer, connectCast, isCasting }),
+    () => ({ state: visibleState, stalled, rate, play, pause, resume, seek, close, setRate, jumpForward, jumpBackward, setSleepTimer, connectCast, disconnectCast, isCasting, canCast }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visibleState, stalled, rate, htmlPlayer, nativePlayer, castHandoff, client, localItems, offlineReplayer]
   )

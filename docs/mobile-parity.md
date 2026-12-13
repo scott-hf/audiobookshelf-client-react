@@ -46,7 +46,7 @@ Every row carries one of exactly three dispositions: `implemented`,
 | Enforcing `wifiOnly` at download-enqueue time | deferred after v1 | `DownloadProvider.download()` (t800) does not yet read `MobileSettings.wifiOnly` before enqueueing -- no destination finding filed yet |
 | Streaming-over-cellular restriction | not applicable | ShelfDroid always streams over whatever connection is active; the donor's separate `streamingUsingCellular` ask/always/never prompt has no ShelfDroid equivalent UI yet, and blocking playback on connection type is out of scope for this stack |
 | Download destination: internal app storage | implemented | `downloadDestination: 'internal'`, `SettingsPage.tsx` |
-| Download destination: SAF (choose folder) | deferred after v1 | `SettingsPage.tsx` invokes `AbsFileSystemNative.chooseDownloadFolder()` on selection, but the resulting folder URI is not yet persisted into `MobileSettings` or read back by the downloader (t800's `AbsDownloader.kt` always uses its own internal path) -- no destination finding filed yet |
+| Download destination: SAF (choose folder) | implemented (WI-3940 t2200; on-device proof pending t9100) | `SettingsPage.tsx` runs `AbsFileSystemNative.chooseDownloadFolder()` and persists the tree URI as `MobileSettings.downloadFolderUri` (a cancelled/failed picker changes nothing); `DownloadProvider` passes it as `safFolderUri` on enqueue. `AbsDownloader`/`DownloadItemManager` stream into app-private staging, then `publishToSaf` copies audio, cover and ebook under the tree (`DocumentFileSafDestination`) and repoints the manifest at `content://` URIs. If the persisted permission is lost or the tree is unwritable at enqueue time, or the copy fails, the book stays in app storage and the user gets a dismissible notice. Known gaps: disk is doubled while a book is copied; `FolderScanner` assumes `content://` folders are intact, so a grant lost after download is not detected |
 | Local storage usage display | implemented | `SettingsPage.tsx` sums `bytesDownloaded` across `complete` entries in the download queue; this is downloaded-audio-bytes only, not full on-disk usage (covers/manifests not measured) |
 | Offline downloads (audio tracks) | implemented | t800 (`DownloadProvider`, `AbsDownloader.kt`) |
 | Offline downloads: cover art | implemented | `AbsDownloader` `coverPath` -> `DownloadItemManager.fetchCover`; manifest `coverPath` |
@@ -75,9 +75,10 @@ Every row carries one of exactly three dispositions: `implemented`,
 
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
-| Cast handoff (single audio track) | implemented | t900 Task 3 (`castHandoff.ts`, `CastManager.kt`/`CastPlayer.kt`/`CastTimeline.kt`) |
-| Multi-track cast sessions | deferred after v1 | FND-00467 |
-| Casting offline-downloaded items | deferred after v1 | FND-00467 |
+| Cast handoff (single audio track) | implemented, device-unverified | t900 Task 3 (`castHandoff.ts`, `CastManager.kt`/`CastPlayer.kt`/`CastTimeline.kt`); WI-3940 t2500 added the native `plugins/CastPlugin.kt` (`@CapacitorPlugin(name = "Cast")`, registered in `MainActivity.kt`) -- before it every Cast bridge call rejected on device. `load` opens the system device picker when no Cast session exists. On-device proof: WI-3940 t9100 |
+| Multi-track cast sessions | implemented, device-unverified | WI-3940 t2500 (FND-00467): ordered `tracks` queue (`buildCastSource`), whole-book <-> queue-item mapping in `CastTimeline.kt`, disconnect resumes native at the last whole-book position (`CastPositionTracker`). On-device proof: WI-3940 t9100 |
+| Casting offline-downloaded items | not supported (by design) | The receiver cannot read on-device files; `usePlayer().canCast()` is false for offline playback so a Cast control is hidden, not failing |
+| Cast button in the player UI | missing | No UI calls `connectCast`/`disconnectCast` yet; a PlayerPage control gated on `canCast()` is follow-up work |
 
 ## Home screen
 

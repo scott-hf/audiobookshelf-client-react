@@ -13,6 +13,7 @@ import com.hellofriend.shelfdroid.managers.DbManager
 import com.hellofriend.shelfdroid.managers.DbManagerDownloadRepository
 import com.hellofriend.shelfdroid.managers.DiskSpacePolicy
 import com.hellofriend.shelfdroid.managers.DownloadEventListener
+import com.hellofriend.shelfdroid.managers.DocumentFileSafDestination
 import com.hellofriend.shelfdroid.managers.DownloadItemManager
 import com.hellofriend.shelfdroid.models.DownloadItem
 import java.io.File
@@ -91,6 +92,7 @@ object DownloadServiceHost {
             refreshToken = { id -> tokenFor(appContext, id) },
             connectivity = ConnectivityPolicy { transferAllowed(appContext) },
             diskSpace = statFsPolicy(),
+            safDestination = DocumentFileSafDestination(appContext),
             listener = object : DownloadEventListener {
                 override fun onItemUpdated(item: DownloadItem) {
                     service?.onItemUpdated(item)
@@ -159,8 +161,8 @@ object DownloadServiceHost {
         val appContext = context.applicationContext
         val local = database(appContext).localItem(libraryItemId)
         ensure(appContext).removeDownloaded(libraryItemId)
-        // Internal-storage folders only: SAF (`content://`) deletion needs a DocumentFile round
-        // trip that this milestone does not implement.
+        // Internal-storage folders only here: a SAF (`content://`) copy is deleted by
+        // `DownloadItemManager.removeDownloaded` through its `SafDestination`.
         if (local != null && !local.folderUri.startsWith("content://")) {
             File(local.folderUri).deleteRecursively()
         }

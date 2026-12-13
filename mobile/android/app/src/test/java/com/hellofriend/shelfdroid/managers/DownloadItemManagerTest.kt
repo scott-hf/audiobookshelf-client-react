@@ -35,6 +35,29 @@ private class FakeRepository : DownloadRepository {
     override fun removeLocalItem(libraryItemId: String) { localItems.removeAll { it.libraryItemId == libraryItemId } }
 }
 
+/** [SafDestination] fake: "publishing" records the copied files' content and hands back
+ * `content://` URIs; [writable]/[failPublish] model a lost grant and a copy error. */
+private class FakeSafDestination(var writable: Boolean = true, var failPublish: Boolean = false) : SafDestination {
+    val publishedContent = LinkedHashMap<String, String>()
+    val publishCalls = mutableListOf<Pair<String, String>>()
+    val deletedFolders = mutableListOf<String>()
+    override fun isWritable(treeUri: String): Boolean = writable
+    override fun publish(treeUri: String, folderName: String, files: List<File>): SafPublishResult? {
+        publishCalls.add(treeUri to folderName)
+        if (failPublish) return null
+        val uris = LinkedHashMap<String, String>()
+        files.forEach { file ->
+            val uri = "content://saf/tree/$folderName/document/${file.name}"
+            publishedContent[uri] = file.readText()
+            uris[file.name] = uri
+        }
+        return SafPublishResult("content://saf/tree/$folderName", uris)
+    }
+    override fun deleteFolder(folderUri: String) {
+        deletedFolders.add(folderUri)
+    }
+}
+
 class DownloadItemManagerTest {
     private lateinit var server: MockWebServer
     private lateinit var tempDir: File
@@ -66,7 +89,8 @@ class DownloadItemManagerTest {
         refreshToken: (String) -> String? = { token },
         tokenProvider: ((String) -> String?)? = null,
         listener: DownloadEventListener = DownloadEventListener.NOOP,
-        maxConcurrentParts: Int = DownloadItemManager.MAX_CONCURRENT_PARTS
+        maxConcurrentParts: Int = DownloadItemManager.MAX_CONCURRENT_PARTS,
+        saf: SafDestination? = null
     ) = DownloadItemManager(
         repository = repository,
         httpClient = client,
@@ -74,6 +98,7 @@ class DownloadItemManagerTest {
         refreshToken = refreshToken,
         connectivity = connectivity,
         diskSpace = diskSpace,
+        safDestination = saf,
         listener = listener,
         scope = CoroutineScope(SupervisorJob()),
         maxConcurrentParts = maxConcurrentParts
@@ -885,5 +910,112 @@ class DownloadItemManagerTest {
         )
         assertFalse("a cancelled transfer must leave no staging file", File(p.stagingPath).exists())
         assertTrue("a cancelled transfer must leave no persisted row", repository.downloads().isEmpty())
+    }
+
+    // ---- SAF download destination (WI-3940 t2200) ----
+
+    private fun safItem(p: DownloadItemPart) = item(p).apply {
+        ebookServerPath = "/api/items/lib-1/ebook"
+        safTreeUri = "content://saf/tree/chosen"
+    }
+
+    private fun enqueueSafBook(manager: DownloadItemManager, p: DownloadItemPart) {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/epub+zip").setBody("EPUBDATA"))
+        manager.enqueue(safItem(p))
+    }
+
+    @Test
+    fun safDestinationReceivesAudioAndEbookAndThePlayerManifestPointsAtThem() = runTest {
+        val saf = FakeSafDestination()
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = saf)
+        enqueueSafBook(manager, p)
+        manager.awaitIdle()
+
+        assertEquals(listOf("content://saf/tree/chosen" to "lib-1"), saf.publishCalls)
+        val local = repository.localItems.single()
+        assertEquals("content://saf/tree/lib-1", local.folderUri)
+        val manifest = org.json.JSONObject(local.manifestJson)
+        val trackPath = manifest.getJSONArray("tracks").getJSONObject(0).getString("path")
+        assertEquals("content://saf/tree/lib-1/document/p1.mp3", trackPath)
+        assertEquals("hello", saf.publishedContent[trackPath])
+        assertEquals("EPUBDATA", saf.publishedContent[manifest.getString("ebookPath")])
+        // The app-private copy is freed once the book lives in the user's folder.
+        assertFalse(File(p.finalDestinationPath).exists())
+        assertEquals("content://saf/tree/lib-1", repository.items["item-1"]?.safFolderUri)
+        assertEquals(null, manager.item("item-1")?.notice)
+    }
+
+    @Test
+    fun lostSafPermissionFallsBackToAppStorageWithANotice() = runTest {
+        val saf = FakeSafDestination(writable = false)
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = saf)
+        enqueueSafBook(manager, p)
+        manager.awaitIdle()
+
+        assertTrue("an unwritable tree is never copied to", saf.publishCalls.isEmpty())
+        val item = manager.item("item-1")!!
+        assertEquals(null, item.safTreeUri)
+        assertEquals(DownloadItemManager.SAF_FALLBACK_NOTICE, item.notice)
+        assertEquals("complete", item.state)
+        assertEquals(File(p.finalDestinationPath).parentFile!!.absolutePath, repository.localItems.single().folderUri)
+        assertEquals("hello", File(p.finalDestinationPath).readText())
+    }
+
+    @Test
+    fun safRequestWithoutADestinationImplementationFallsBackToo() = runTest {
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = null)
+        enqueueSafBook(manager, p)
+        manager.awaitIdle()
+
+        assertEquals(DownloadItemManager.SAF_FALLBACK_NOTICE, manager.item("item-1")?.notice)
+        assertTrue(File(p.finalDestinationPath).isFile)
+    }
+
+    @Test
+    fun failedSafCopyKeepsTheBookInAppStorageAndSaysSo() = runTest {
+        val saf = FakeSafDestination(failPublish = true)
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = saf)
+        enqueueSafBook(manager, p)
+        manager.awaitIdle()
+
+        val item = manager.item("item-1")!!
+        assertEquals("complete", item.state)
+        assertEquals(DownloadItemManager.SAF_PUBLISH_FAILED_NOTICE, item.notice)
+        assertEquals(null, item.safFolderUri)
+        assertEquals(File(p.finalDestinationPath).parentFile!!.absolutePath, repository.localItems.single().folderUri)
+        assertTrue(File(p.finalDestinationPath).isFile)
+    }
+
+    @Test
+    fun internalDownloadNeverTouchesTheSafDestination() = runTest {
+        val saf = FakeSafDestination()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = saf)
+        manager.enqueue(item(p))
+        manager.awaitIdle()
+
+        assertTrue(saf.publishCalls.isEmpty())
+        assertEquals(null, manager.item("item-1")?.notice)
+        assertTrue(File(p.finalDestinationPath).isFile)
+    }
+
+    @Test
+    fun removingASafBookDeletesItsPublishedFolder() = runTest {
+        val saf = FakeSafDestination()
+        val p = part("p1", contentLength = 5L)
+        val manager = manager(saf = saf)
+        enqueueSafBook(manager, p)
+        manager.awaitIdle()
+
+        manager.removeDownloaded("lib-1")
+
+        assertEquals(listOf("content://saf/tree/lib-1"), saf.deletedFolders)
+        assertTrue(repository.localItems.isEmpty())
     }
 }

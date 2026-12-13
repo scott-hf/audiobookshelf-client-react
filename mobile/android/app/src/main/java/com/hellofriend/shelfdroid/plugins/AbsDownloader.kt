@@ -113,6 +113,9 @@ class AbsDownloader : Plugin() {
             coverServerPath = call.getString("coverPath")?.takeIf { it.isNotBlank() },
             ebookServerPath = call.getString("ebookPath")?.takeIf { it.isNotBlank() },
             chaptersJson = metadata?.optJSONArray("chapters")?.takeIf { it.length() > 0 }?.toString(),
+            // Optional: the SAF tree the user chose in Settings. The manager checks its persisted
+            // grant at enqueue time and falls back to app storage (with a notice) if it is gone.
+            safTreeUri = call.getString("safFolderUri")?.takeIf { it.isNotBlank() },
             parts = parts
         )
 
@@ -126,7 +129,9 @@ class AbsDownloader : Plugin() {
         manager.enqueue(downloadItem)
         DownloadServiceHost.startService(context)
 
-        call.resolve(JSObject().put("id", downloadItem.id))
+        val result = JSObject().put("id", downloadItem.id)
+        downloadItem.notice?.let { result.put("notice", it) }
+        call.resolve(result)
     }
 
     @PluginMethod
@@ -196,6 +201,7 @@ class AbsDownloader : Plugin() {
         .put("totalBytes", item.totalBytes)
         .put("state", item.state)
         .put("error", item.error)
+        .also { snapshot -> item.notice?.let { snapshot.put("notice", it) } }
 
     private fun extensionFrom(contentUrl: String): String {
         val path = contentUrl.substringBefore('?')
