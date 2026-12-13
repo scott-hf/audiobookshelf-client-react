@@ -19,6 +19,10 @@ export interface AbsDownloaderEnqueueOptions {
   /** Server-relative cover URL (`/api/items/{id}/cover`). The native side downloads it next to the
    * audio once the audio is complete; a failure never fails the book. Optional/additive. */
   coverPath?: string
+  /** Server-relative ebook URL (`/api/items/{id}/ebook`), passed only when the library item has an
+   * ebook. The native side fetches it best-effort after the audio parts and records it in the
+   * manifest as `ebookPath`; a failure never fails the book. Optional/additive. */
+  ebookPath?: string
   /** Best-effort presentation metadata stored in the offline manifest. Optional/additive. */
   metadata?: {
     author?: string

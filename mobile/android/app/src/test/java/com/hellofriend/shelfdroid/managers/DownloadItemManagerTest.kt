@@ -596,6 +596,131 @@ class DownloadItemManagerTest {
         assertTrue(repository.localItems.isEmpty())
     }
 
+    // ---- Offline ebook ----
+
+    private fun ebookItem(p: DownloadItemPart) = item(p).apply { ebookServerPath = "/api/items/lib-1/ebook" }
+
+    @Test
+    fun ebookIsFetchedAfterTheAudioAndRecordedInTheManifest() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/epub+zip").setBody("EPUBDATA"))
+        val p = part("p1", contentLength = 5L)
+
+        val manager = manager()
+        manager.enqueue(ebookItem(p))
+        manager.awaitIdle()
+
+        assertEquals("complete", manager.item("item-1")?.state)
+        server.takeRequest()
+        val ebookRequest = server.takeRequest()
+        assertEquals("/api/items/lib-1/ebook", ebookRequest.path)
+        assertEquals("Bearer token-1", ebookRequest.getHeader("Authorization"))
+
+        val ebook = File(File(p.finalDestinationPath).parentFile, "ebook.epub")
+        assertTrue(ebook.isFile)
+        assertEquals("EPUBDATA", ebook.readText())
+        val manifest = org.json.JSONObject(repository.localItems.single().manifestJson)
+        assertEquals(ebook.absolutePath, manifest.getString("ebookPath"))
+        assertEquals(ebook.absolutePath, manager.item("item-1")?.ebookPath)
+    }
+
+    @Test
+    fun ebookExtensionFallsBackToTheContentDispositionFilename() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setHeader("Content-Type", "application/octet-stream")
+                .setHeader("Content-Disposition", "attachment; filename=\"Book.AZW3\"").setBody("BOOK")
+        )
+        val p = part("p1", contentLength = 5L)
+
+        val manager = manager()
+        manager.enqueue(ebookItem(p))
+        manager.awaitIdle()
+
+        assertTrue(File(File(p.finalDestinationPath).parentFile, "ebook.azw3").isFile)
+    }
+
+    @Test
+    fun failedEbookDownloadDoesNotFailOrDelayTheBook() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val p = part("p1", contentLength = 5L)
+
+        val manager = manager()
+        manager.enqueue(ebookItem(p))
+        manager.awaitIdle()
+
+        val done = manager.item("item-1")!!
+        assertEquals("complete", done.state)
+        assertEquals(null, done.error)
+        assertEquals(null, done.ebookPath)
+        assertTrue(File(p.finalDestinationPath).isFile)
+        assertFalse(org.json.JSONObject(repository.localItems.single().manifestJson).has("ebookPath"))
+        assertEquals(0, File(p.finalDestinationPath).parentFile!!.listFiles { f -> f.name.startsWith("ebook") }!!.size)
+    }
+
+    @Test
+    fun nonEbookResponseIsIgnored() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "text/html").setBody("<html>login</html>"))
+        val p = part("p1", contentLength = 5L)
+
+        val manager = manager()
+        manager.enqueue(ebookItem(p))
+        manager.awaitIdle()
+
+        assertEquals("complete", manager.item("item-1")?.state)
+        assertEquals(0, File(p.finalDestinationPath).parentFile!!.listFiles { f -> f.name.startsWith("ebook") }!!.size)
+    }
+
+    @Test
+    fun coverAndEbookAreBothFetchedWhenBothArePresent() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody("PNGDATA"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/pdf").setBody("PDFDATA"))
+        val p = part("p1", contentLength = 5L)
+
+        val manager = manager()
+        manager.enqueue(richItem(p).apply { ebookServerPath = "/api/items/lib-1/ebook" })
+        manager.awaitIdle()
+
+        val folder = File(p.finalDestinationPath).parentFile!!
+        assertTrue(File(folder, "cover.png").isFile)
+        assertTrue(File(folder, "ebook.pdf").isFile)
+        val manifest = org.json.JSONObject(repository.localItems.single().manifestJson)
+        assertTrue(manifest.has("coverPath"))
+        assertTrue(manifest.has("ebookPath"))
+    }
+
+    @Test
+    fun removingADownloadedBookDeletesItsEbookToo() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/epub+zip").setBody("EPUBDATA"))
+        val p = part("p1", contentLength = 5L)
+        val manager = manager()
+        manager.enqueue(ebookItem(p))
+        manager.awaitIdle()
+        val ebook = File(File(p.finalDestinationPath).parentFile, "ebook.epub")
+        assertTrue(ebook.isFile)
+
+        manager.removeDownloaded("lib-1")
+
+        assertFalse(ebook.exists())
+        assertFalse(File(p.finalDestinationPath).exists())
+        assertTrue(repository.localItems.isEmpty())
+    }
+
+    @Test
+    fun itemWithoutEbookPathMakesNoEbookRequest() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("hello"))
+        val manager = manager()
+        manager.enqueue(item(part("p1", contentLength = 5L)))
+        manager.awaitIdle()
+
+        assertEquals(1, server.requestCount)
+        assertFalse(org.json.JSONObject(repository.localItems.single().manifestJson).has("ebookPath"))
+    }
+
     // ---- A cancel must stay cancelled, including across a process restart ----
 
     /**

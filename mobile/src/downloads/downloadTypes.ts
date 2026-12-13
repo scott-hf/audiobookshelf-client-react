@@ -4,6 +4,7 @@
  * established in t700: pure TS types + a `to*Snapshot` mapper here, native plugin interfaces
  * in `mobile/src/native/`. The native (Kotlin) implementation is Task 2, out of scope here.
  */
+import type { AbsLibraryItem } from '../types/abs'
 
 /** Lifecycle states a single queued/downloading item can be in. Mirrors Android's
  * WorkManager-style vocabulary (`waiting_for_network`/`waiting_for_space`) since the donor app's
@@ -78,6 +79,16 @@ export interface LocalLibraryItem {
   manifestJson: string
   /** Epoch millis the download finished. */
   completedAt: number
+}
+
+/** Server-relative URL of the item's ebook when the server has one (`media.ebookFile` or
+ * `media.ebookFormat` on either the list or the expanded item), else undefined. Passed to the
+ * native downloader as `ebookPath`, which fetches it best-effort after the audio. */
+export function ebookDownloadPath(...items: Array<AbsLibraryItem | null | undefined>): string | undefined {
+  const id = items.find((item) => item?.id)?.id
+  if (!id) return undefined
+  const hasEbook = items.some((item) => Boolean(item?.media?.ebookFile) || Boolean(item?.media?.ebookFormat))
+  return hasEbook ? `/api/items/${encodeURIComponent(id)}/ebook` : undefined
 }
 
 /** A `complete` queue row with no matching offline-library entry no longer has files behind it

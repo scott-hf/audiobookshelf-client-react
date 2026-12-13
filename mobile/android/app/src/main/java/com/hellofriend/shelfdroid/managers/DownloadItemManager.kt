@@ -276,7 +276,7 @@ class DownloadItemManager(
             jobs.remove(part.id)?.cancel()
             File(part.stagingPath).delete()
         }
-        deleteCoverFiles(item)
+        deleteExtraFiles(item)
         lastPersist.remove(id)
         lastEmit.remove(id)
         item.state = "cancelled"
@@ -354,7 +354,7 @@ class DownloadItemManager(
                 File(part.finalDestinationPath).delete()
                 File(part.stagingPath).delete()
             }
-            deleteCoverFiles(item)
+            deleteExtraFiles(item)
         }
         repository.removeLocalItem(libraryItemId)
     }
@@ -568,12 +568,13 @@ class DownloadItemManager(
         notifyQueueChanged()
     }
 
-    /** Every audio part is complete: fetch the cover (best-effort, off the caller's thread) and
-     * then register the book. A missing or failed cover never prevents the registration -- the
-     * audio is already safely on disk. */
+    /** Every audio part is complete: fetch the cover and the ebook (each best-effort, off the
+     * caller's thread) and then register the book. A missing or failed cover/ebook never prevents
+     * the registration -- the audio is already safely on disk. */
     private fun finalizeItem(item: DownloadItem) {
         val needsCover = !item.coverServerPath.isNullOrBlank() && item.coverPath?.let { File(it).isFile } != true
-        if (!needsCover) {
+        val needsEbook = !item.ebookServerPath.isNullOrBlank() && item.ebookPath?.let { File(it).isFile } != true
+        if (!needsCover && !needsEbook) {
             finishItem(item)
             return
         }
@@ -582,12 +583,13 @@ class DownloadItemManager(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job]
             try {
-                fetchCover(item)
-                if (isCancelled(item.id)) deleteCoverFiles(item) else finishItem(item)
+                if (needsCover) fetchCover(item)
+                if (needsEbook && !isCancelled(item.id)) fetchEbook(item)
+                if (isCancelled(item.id)) deleteExtraFiles(item) else finishItem(item)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LOG.log(Level.WARNING, "Finishing ${item.id} failed after the cover step", e)
+                LOG.log(Level.WARNING, "Finishing ${item.id} failed after the cover/ebook step", e)
             } finally {
                 if (self != null) jobs.remove(key, self) else jobs.remove(key)
             }
@@ -599,36 +601,65 @@ class DownloadItemManager(
     /** Downloads the cover next to the audio files. Entirely best-effort: any failure (no token,
      * HTTP error, non-image response, I/O error) leaves [DownloadItem.coverPath] null and is only
      * logged. */
-    private suspend fun fetchCover(item: DownloadItem) = withContext(Dispatchers.IO) {
-        val serverPath = item.coverServerPath?.takeIf { it.isNotBlank() } ?: return@withContext
-        val folder = item.parts.firstOrNull()?.let { File(it.finalDestinationPath).parentFile } ?: return@withContext
+    private suspend fun fetchCover(item: DownloadItem) {
+        val serverPath = item.coverServerPath?.takeIf { it.isNotBlank() } ?: return
+        item.coverPath = fetchAuxFile(item, serverPath, COVER_BASENAME, "Cover") { response ->
+            val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (contentType.startsWith("image/")) coverExtension(contentType) else null
+        } ?: item.coverPath
+    }
+
+    /** Downloads the ebook next to the audio files, after the audio parts. Entirely best-effort,
+     * like [fetchCover]: a failure leaves [DownloadItem.ebookPath] null and never fails the book. */
+    private suspend fun fetchEbook(item: DownloadItem) {
+        val serverPath = item.ebookServerPath?.takeIf { it.isNotBlank() } ?: return
+        item.ebookPath = fetchAuxFile(item, serverPath, EBOOK_BASENAME, "Ebook") { response -> ebookExtension(response) } ?: item.ebookPath
+    }
+
+    /** Shared best-effort fetch of one non-audio file into the item's folder as
+     * `<basename>.<extension>`. [extensionFor] returns the file extension for an acceptable
+     * response, or null to reject it. Returns the stored file's absolute path, or null on any
+     * failure (the staging file is removed). */
+    private suspend fun fetchAuxFile(
+        item: DownloadItem,
+        serverPath: String,
+        basename: String,
+        label: String,
+        extensionFor: (okhttp3.Response) -> String?
+    ): String? = withContext(Dispatchers.IO) {
+        val folder = item.parts.firstOrNull()?.let { File(it.finalDestinationPath).parentFile } ?: return@withContext null
         var staging: File? = null
         try {
             val token = tokenProvider(item.id)
-            if (token.isNullOrBlank()) return@withContext
+            if (token.isNullOrBlank()) return@withContext null
             val request = Request.Builder().url(resolveUrl(item.serverUrl, serverPath)).addHeader("Authorization", "Bearer $token").build()
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext
-                val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-                if (!contentType.startsWith("image/")) return@withContext
-                val body = response.body ?: return@withContext
+                if (!response.isSuccessful) return@withContext null
+                val extension = extensionFor(response) ?: return@withContext null
+                val body = response.body ?: return@withContext null
                 folder.mkdirs()
-                val target = File(folder, "$COVER_BASENAME.${coverExtension(contentType)}")
+                val target = File(folder, "$basename.$extension")
                 val tmp = File(folder, "${target.name}.part").also { staging = it }
                 tmp.outputStream().use { out -> body.byteStream().copyTo(out) }
                 if (tmp.length() <= 0L) {
                     tmp.delete()
-                    return@withContext
+                    return@withContext null
                 }
                 if (target.exists()) target.delete()
-                if (tmp.renameTo(target)) item.coverPath = target.absolutePath else tmp.delete()
+                if (tmp.renameTo(target)) {
+                    target.absolutePath
+                } else {
+                    tmp.delete()
+                    null
+                }
             }
         } catch (e: CancellationException) {
             staging?.delete()
             throw e
         } catch (e: Exception) {
             staging?.delete()
-            LOG.log(Level.WARNING, "Cover download for ${item.id} failed; continuing without a local cover", e)
+            LOG.log(Level.WARNING, "$label download for ${item.id} failed; continuing without a local ${label.lowercase()}", e)
+            null
         }
     }
 
@@ -639,11 +670,27 @@ class DownloadItemManager(
         else -> "jpg"
     }
 
-    private fun deleteCoverFiles(item: DownloadItem) {
+    /** The stored extension for an ebook response, or null when it is not an ebook (an HTML, JSON,
+     * text or image body is a login/error page, not a book). Known ebook MIME types map directly;
+     * any other binary type falls back to the `Content-Disposition` filename extension, then `bin`. */
+    private fun ebookExtension(response: okhttp3.Response): String? {
+        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        EBOOK_MIME_EXTENSIONS[contentType]?.let { return it }
+        if (contentType.startsWith("text/") || contentType.startsWith("image/") || contentType.contains("json") || contentType.contains("html")) return null
+        val disposition = response.header("Content-Disposition").orEmpty()
+        val named = Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(disposition)?.groupValues?.get(1)
+        val fromName = named?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 5 && it.all { c -> c.isLetterOrDigit() } }
+        return fromName ?: "bin"
+    }
+
+    /** Deletes the locally stored cover and ebook (and any half-written staging file). */
+    private fun deleteExtraFiles(item: DownloadItem) {
         item.coverPath?.let { File(it).delete() }
+        item.ebookPath?.let { File(it).delete() }
         val folder = item.parts.firstOrNull()?.let { File(it.finalDestinationPath).parentFile }
-        folder?.listFiles { f -> f.isFile && f.name.startsWith("$COVER_BASENAME.") }?.forEach { it.delete() }
+        folder?.listFiles { f -> f.isFile && (f.name.startsWith("$COVER_BASENAME.") || f.name.startsWith("$EBOOK_BASENAME.")) }?.forEach { it.delete() }
         item.coverPath = null
+        item.ebookPath = null
     }
 
     private fun finishJobKey(itemId: String) = "$itemId#finish"
@@ -721,6 +768,7 @@ class DownloadItemManager(
         val totalDuration = item.duration.takeIf { it > 0.0 } ?: item.parts.sumOf { it.duration }
         if (totalDuration > 0.0) manifest.put("duration", totalDuration)
         item.coverPath?.takeIf { File(it).isFile }?.let { manifest.put("coverPath", it) }
+        item.ebookPath?.takeIf { File(it).isFile }?.let { manifest.put("ebookPath", it) }
         item.chaptersJson?.let { raw ->
             runCatching { org.json.JSONArray(raw) }.getOrNull()?.takeIf { it.length() > 0 }?.let { manifest.put("chapters", it) }
         }
@@ -751,6 +799,18 @@ class DownloadItemManager(
     companion object {
         const val MAX_CONCURRENT_PARTS = 3
         const val COVER_BASENAME = "cover"
+        const val EBOOK_BASENAME = "ebook"
+        private val EBOOK_MIME_EXTENSIONS = mapOf(
+            "application/epub+zip" to "epub",
+            "application/pdf" to "pdf",
+            "application/x-mobipocket-ebook" to "mobi",
+            "application/vnd.amazon.ebook" to "azw3",
+            "application/vnd.amazon.mobi8-ebook" to "azw3",
+            "application/vnd.comicbook+zip" to "cbz",
+            "application/vnd.comicbook-rar" to "cbr",
+            "application/x-cbz" to "cbz",
+            "application/x-cbr" to "cbr"
+        )
         private const val PERSIST_INTERVAL_MS = 500L
         private const val PROGRESS_EMIT_INTERVAL_MS = 750L
         private val LOG: Logger = Logger.getLogger("DownloadItemManager")

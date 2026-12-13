@@ -101,7 +101,7 @@ class DbManagerTest {
         )
         val rich = download("b1", "complete").copy(
             author = "Andy Weir", narrator = "Ray Porter", duration = 120.0, coverServerPath = "/api/items/b1/cover",
-            coverPath = "/data/cover.jpg", chaptersJson = "[{\"id\":0,\"start\":0,\"end\":60,\"title\":\"One\"}]", parts = mutableListOf(part)
+            coverPath = "/data/cover.jpg", ebookServerPath = "/api/items/b1/ebook", ebookPath = "/data/ebook.epub", chaptersJson = "[{\"id\":0,\"start\":0,\"end\":60,\"title\":\"One\"}]", parts = mutableListOf(part)
         )
         val first = testDatabase()
         first.saveDownload(rich)
@@ -115,11 +115,15 @@ class DbManagerTest {
         assertEquals(120.0, loaded.duration, 0.0)
         assertEquals("/api/items/b1/cover", loaded.coverServerPath)
         assertEquals("/data/cover.jpg", loaded.coverPath)
+        assertEquals("/api/items/b1/ebook", loaded.ebookServerPath)
+        assertEquals("/data/ebook.epub", loaded.ebookPath)
         assertEquals(rich.chaptersJson, loaded.chaptersJson)
         assertEquals(61.5, loaded.parts.single().duration, 0.0)
         val plain = reopened.getValue("old")
         assertEquals(null, plain.author)
         assertEquals(null, plain.coverPath)
+        assertEquals(null, plain.ebookServerPath)
+        assertEquals(null, plain.ebookPath)
         assertEquals(0.0, plain.duration, 0.0)
     }
 
