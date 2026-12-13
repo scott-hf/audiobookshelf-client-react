@@ -117,8 +117,9 @@ describe('PlayerProvider app background / foreground', () => {
     nativePlugin.play.mockResolvedValue(undefined)
     nativePlugin.stop.mockResolvedValue(undefined)
     nativePlugin.getState.mockResolvedValue(IDLE)
-    nativePlugin.addListener.mockImplementation((_event: string, listener: (state: NativePlayerState) => void) => {
-      nativeEvents.emit = listener
+    nativePlugin.addListener.mockImplementation((event: string, listener: (state: NativePlayerState) => void) => {
+      // PlayerProvider also subscribes to `playRequested` (Android Auto); only playerState drives the UI here.
+      if (event === 'playerState') nativeEvents.emit = listener
       return Promise.resolve({ remove: () => Promise.resolve() })
     })
   })

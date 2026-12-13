@@ -51,6 +51,26 @@ class MediaPlayerWidget : AppWidgetProvider() {
         appWidgetIds.forEach { updateAppWidget(context, appWidgetManager, it, isPlaying = false, hasSession = false) }
     }
 
+    /** A widget button arrives here as an explicit broadcast to this receiver, which the manifest
+     * declares `exported="false"`, so only this app (through the widget's own `PendingIntent`) can
+     * send it. The command runs on the already-running service through [peekService] (the binder
+     * the in-app plugin's bind produced); with no running service there is no session and the
+     * buttons are hidden, so nothing is started. Other actions (APPWIDGET_*) go to the base class. */
+    override fun onReceive(context: Context, intent: Intent) {
+        val command = commandFor(intent.action)
+        if (command == null) {
+            super.onReceive(context, intent)
+            return
+        }
+        val binder = peekService(context, Intent(context, PlayerNotificationService::class.java))
+        val service = (binder as? PlayerNotificationService.LocalBinder)?.getService()
+        if (service == null) {
+            Log.d(tag, "widget $command ignored: player service not running")
+            return
+        }
+        service.runWidgetCommand(command)
+    }
+
     companion object {
         /** Pure mapping from a widget button's intent action to the existing service command it
          * targets -- no Android types involved, so this is directly JVM-unit-testable. */
@@ -61,9 +81,10 @@ class MediaPlayerWidget : AppWidgetProvider() {
             else -> null
         }
 
-        private fun servicePendingIntent(context: Context, action: String): PendingIntent {
-            val intent = Intent(context, PlayerNotificationService::class.java).setAction(action)
-            return PendingIntent.getService(
+        /** Explicit, immutable broadcast to this (non-exported) receiver; see [onReceive]. */
+        private fun widgetButtonPendingIntent(context: Context, action: String): PendingIntent {
+            val intent = Intent(context, MediaPlayerWidget::class.java).setAction(action)
+            return PendingIntent.getBroadcast(
                 context,
                 action.hashCode(),
                 intent,
@@ -94,9 +115,9 @@ class MediaPlayerWidget : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widgetBackground, openAppPendingIntent)
 
-            views.setOnClickPendingIntent(R.id.widgetPlayPauseButton, servicePendingIntent(context, ACTION_PLAY_PAUSE))
-            views.setOnClickPendingIntent(R.id.widgetRewindButton, servicePendingIntent(context, ACTION_BACK))
-            views.setOnClickPendingIntent(R.id.widgetFastForwardButton, servicePendingIntent(context, ACTION_FORWARD))
+            views.setOnClickPendingIntent(R.id.widgetPlayPauseButton, widgetButtonPendingIntent(context, ACTION_PLAY_PAUSE))
+            views.setOnClickPendingIntent(R.id.widgetRewindButton, widgetButtonPendingIntent(context, ACTION_BACK))
+            views.setOnClickPendingIntent(R.id.widgetFastForwardButton, widgetButtonPendingIntent(context, ACTION_FORWARD))
 
             views.setViewVisibility(R.id.widgetButtonContainer, if (hasSession) View.VISIBLE else View.GONE)
             views.setTextViewText(R.id.widgetMediaTitle, title)

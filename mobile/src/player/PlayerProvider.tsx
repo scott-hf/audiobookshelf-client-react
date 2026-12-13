@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthProvider'
 import { useDownloads } from '../downloads/DownloadProvider'
 import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudioPlayerPlugin'
 import CastNative from '../native/castPlugin'
+import { autoPlayAction, buildAutoBrowseShelves } from './autoBrowse'
 import { createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer, type SleepTimerOptions } from './nativeAudioPlayer'
@@ -320,6 +321,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativePlayer])
+
+  // Android Auto (FND-00466): a tapped / voice-searched book arrives as a native `playRequested`
+  // event and starts exactly like an in-app tap -- `play()` picks offline vs stream. The latest
+  // play/resume are read through a ref because they close over `localItems` and `client`.
+  const autoPlayRef = useRef<(libraryItemId: string) => Promise<void>>(() => Promise.resolve())
+  autoPlayRef.current = (libraryItemId) =>
+    autoPlayAction(libraryItemId, itemIdRef.current, stateRef.current.status) === 'resume' ? resume() : play(libraryItemId)
+  useEffect(() => {
+    if (!nativePlayer) return
+    const handle = AbsAudioPlayerNative.addListener('playRequested', ({ libraryItemId }) => {
+      if (libraryItemId) void autoPlayRef.current(libraryItemId).catch(() => undefined) // play() surfaces its own failure as state
+    })
+    return () => {
+      void handle.then((h) => h.remove())
+    }
+  }, [nativePlayer])
+
+  // Android Auto's Continue Listening / Libraries sections, pushed once per signed-in client.
+  // Best-effort: Auto's Downloads section is served natively and needs none of this.
+  useEffect(() => {
+    if (!nativePlayer || !authenticated) return
+    let cancelled = false
+    buildAutoBrowseShelves(client)
+      .then((shelves) => (cancelled ? undefined : AbsAudioPlayerNative.setBrowseShelves(shelves)))
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [nativePlayer, authenticated, client])
 
   async function closeNative(): Promise<void> {
     // Supersede any in-flight play() so it releases its own session instead of installing it

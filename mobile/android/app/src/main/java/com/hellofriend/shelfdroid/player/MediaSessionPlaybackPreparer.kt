@@ -22,6 +22,26 @@ fun interface PlaybackRequestListener {
     fun onPlaybackRequested(mediaId: String)
 }
 
+/**
+ * The production [PlaybackRequestListener] (FND-00466 follow-up): `AbsAudioPlayer` installs one on
+ * the bound service and [emit]s each resolved book as the plugin's [EVENT] event, which
+ * `PlayerProvider` turns into its ordinary `play(libraryItemId)` (offline-first, same as a tap in
+ * the app). A resolved id that is not a book ([BrowseTree.bookIdFromMediaId] null) is dropped.
+ */
+class PlayRequestForwarder(
+    private val emit: (libraryItemId: String, mediaId: String) -> Unit
+) : PlaybackRequestListener {
+    override fun onPlaybackRequested(mediaId: String) {
+        val libraryItemId = BrowseTree.bookIdFromMediaId(mediaId) ?: return
+        emit(libraryItemId, mediaId)
+    }
+
+    companion object {
+        /** Capacitor listener event name; the TS side is `AbsAudioPlayerPlugin.addListener('playRequested')`. */
+        const val EVENT = "playRequested"
+    }
+}
+
 class MediaSessionPlaybackPreparer(
     private val browseTree: BrowseTree,
     private val listener: PlaybackRequestListener

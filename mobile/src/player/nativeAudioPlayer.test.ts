@@ -22,11 +22,12 @@ function fakeNativePlugin() {
     async setSleepTimer(options) {
       calls.sleep.push(options)
     },
+    async setBrowseShelves() {},
     async getState() {
       return { status: 'idle', itemId: null, currentTime: 0, duration: 0, error: null, rate: 1, playWhenReady: false } satisfies PlayerSnapshot
     },
-    async addListener(event, listener) {
-      if (event === 'playerState') listeners.push(listener)
+    async addListener(event: string, listener: (state: never) => void) {
+      if (event === 'playerState') listeners.push(listener as (state: NativePlayerState) => void)
       return { remove: async () => {} }
     },
     emit(event, state) {

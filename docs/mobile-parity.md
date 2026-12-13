@@ -66,8 +66,9 @@ Every row carries one of exactly three dispositions: `implemented`,
 | --- | --- | --- |
 | Browse tree (libraries/items) | implemented | t900 Task 1 (`BrowseTree.kt`, `MediaSessionPlaybackPreparer.kt`) |
 | Connectable `MediaBrowserServiceCompat` host | implemented | WI-3940 t2400 (FND-00466): `PlayerNotificationService` extends `MediaBrowserServiceCompat`, exported with the `android.media.browse.MediaBrowserService` intent filter; `onGetRoot` allow-lists Android Auto/Automotive/System UI/Assistant (`BrowseAccess`, others get an empty root); `onLoadChildren`/`onSearch` serve `BrowseCatalog` off the main thread. JVM-tested (`BrowseTreeBrowserServiceTest`); on-device Auto/DHU proof is t9100 |
-| Offline-first browse (Downloads without JS/network) | implemented | `OfflineBrowseRepository` reads the `DbManager` offline catalog; JS shelves (`setBrowseRepository`) merge in after it via `OfflineFirstBrowseRepository` -- nothing calls `setBrowseRepository` yet, so Continue Listening / Libraries stay empty in Auto until the plugin supplies shelves |
-| Play from a browse tap / voice search | deferred after v1 | Resolved natively (`MediaSessionPlaybackPreparer`, play-from-id/search actions advertised), but no `PlaybackRequestListener` is set by `AbsAudioPlayer` and JS has no handler, so a tap is not yet played -- finding filed by WI-3940 t2400 |
+| Offline-first browse (Downloads without JS/network) | implemented | `OfflineBrowseRepository` reads the `DbManager` offline catalog; JS shelves merge in after it via `OfflineFirstBrowseRepository` |
+| Continue Listening / Libraries shelves | implemented (JVM + vitest tested; on-device Auto/DHU proof is t9100) | WI-3940 t2450: once signed in, `PlayerProvider` builds the shelves (`player/autoBrowse.ts` `buildAutoBrowseShelves`: book libraries only, first 100 books by title each, Continue Listening de-duplicated across libraries) and pushes them through `AbsAudioPlayer.setBrowseShelves`, which parses them into `ShelfBrowseRepository` and calls `setBrowseRepository` (held until the service binds). Pushed once per sign-in: a book started later does not move into Continue Listening until the next sign-in or app start; podcast libraries are not listed |
+| Play from a browse tap / voice search | implemented (JVM + vitest tested; on-device proof is t9100) | WI-3940 t2450: `AbsAudioPlayer` installs `PlayRequestForwarder` as the service's `playbackRequestListener`; a resolved play-from-id/search becomes a retained `playRequested` plugin event, and `PlayerProvider` runs the ordinary `play(itemId)` (downloaded copy first, else a server session) or resumes the book already loaded. Needs the app's WebView alive: a tap from Auto with the app process cold is not played (no headless JS) |
 | Browse-grouping limit / series sequence order preferences | deferred after v1 | Depends on the above; no destination finding filed yet |
 
 ## Chromecast
@@ -82,7 +83,7 @@ Every row carries one of exactly three dispositions: `implemented`,
 
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
-| Home-screen player widget | implemented | t900 Task 2 (`MediaPlayerWidget.kt`) |
+| Home-screen player widget | implemented | t900 Task 2 (`MediaPlayerWidget.kt`). WI-3940 t2450: the buttons broadcast to the non-exported `MediaPlayerWidget` receiver, which hands the command to the bound service (`runWidgetCommand`), so the exported `PlayerNotificationService` no longer accepts widget commands from other apps |
 
 ## Deep links / intents
 

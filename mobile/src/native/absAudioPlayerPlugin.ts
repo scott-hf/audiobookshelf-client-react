@@ -2,6 +2,7 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { AbsPlaybackSession } from '../types/abs'
 import type { NowPlayingMetadata } from '../player/nowPlayingMetadata'
 import type { NativePlayerState, PlayerSnapshot } from '../player/playerTypes'
+import type { AutoBrowseShelves, AutoPlayRequest } from '../player/autoBrowse'
 
 /** Options passed to the native plugin's `load` call: the resolved ABS playback session plus
  * the auth material the native ExoPlayer HTTP data source needs (it makes its own requests,
@@ -46,7 +47,13 @@ export interface AbsAudioPlayerPlugin {
    * screen-on / unlock restarts the timer at its original length; the last 30 s fade the volume out. */
   setSleepTimer(options: { seconds: number | null; shakeReset?: boolean; activityReset?: boolean; fadeOut?: boolean }): Promise<void>
   getState(): Promise<NativeStateResult>
+  /** Android Auto browse shelves (Continue Listening, Libraries), merged natively after the offline
+   * downloads catalog. Native holds them until its service binds. Built by `player/autoBrowse.ts`. */
+  setBrowseShelves(shelves: AutoBrowseShelves): Promise<void>
   addListener(event: 'playerState', listener: (state: NativePlayerState) => void): Promise<PluginListenerHandle>
+  /** Android Auto tapped (or voice-searched) a book: `PlayerProvider` plays it like an in-app tap.
+   * Native retains the event until a listener is added. */
+  addListener(event: 'playRequested', listener: (request: AutoPlayRequest) => void): Promise<PluginListenerHandle>
 }
 
 /** Native bridge to android/app/.../plugins/AbsAudioPlayer.kt. No web implementation is

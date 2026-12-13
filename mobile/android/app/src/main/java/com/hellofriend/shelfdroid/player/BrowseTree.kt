@@ -105,8 +105,56 @@ class BrowseTree(private val repository: BrowseRepository) {
          * control the session), but browsing it yields nothing. */
         const val EMPTY_ROOT = "@empty@"
 
-        fun bookMediaId(bookId: String) = "book:$bookId"
+        private const val BOOK_PREFIX = "book:"
+
+        fun bookMediaId(bookId: String) = "$BOOK_PREFIX$bookId"
         fun libraryMediaId(libraryId: String) = "library:$libraryId"
+
+        /** The library item id behind a [bookMediaId], or null for a container or foreign id. */
+        fun bookIdFromMediaId(mediaId: String): String? =
+            mediaId.takeIf { it.startsWith(BOOK_PREFIX) }?.removePrefix(BOOK_PREFIX)?.takeIf { it.isNotBlank() }
+    }
+}
+
+/**
+ * The JS side's cached ABS shelves as a [BrowseRepository] (FND-00466): Continue Listening and
+ * each book library with a bounded page of its books, pushed by the `AbsAudioPlayer` plugin's
+ * `setBrowseShelves` call (JS `autoBrowse.ts` builds the payload). Downloads are not part of it:
+ * [OfflineBrowseRepository] serves those natively. Immutable once parsed.
+ */
+class ShelfBrowseRepository(
+    private val continueEntries: List<BrowseBookEntry>,
+    private val libraryEntries: List<Pair<BrowseLibraryEntry, List<BrowseBookEntry>>>
+) : BrowseRepository {
+    override fun continueListening(): List<BrowseBookEntry> = continueEntries
+    override fun libraries(): List<BrowseLibraryEntry> = libraryEntries.map { it.first }
+    override fun booksInLibrary(libraryId: String): List<BrowseBookEntry> =
+        libraryEntries.firstOrNull { it.first.id == libraryId }?.second ?: emptyList()
+    override fun downloadedBooks(): List<BrowseBookEntry> = emptyList()
+
+    companion object {
+        /** Parses `{continueListening: [{id, title, author?}], libraries: [{id, title, books: [...]}]}`.
+         * A row without an id is dropped; a blank title falls back to the id; a missing list is empty. */
+        fun fromJson(json: JSONObject): ShelfBrowseRepository {
+            val libraries = json.optJSONArray("libraries")
+            val parsedLibraries = (0 until (libraries?.length() ?: 0)).mapNotNull { i ->
+                val library = libraries?.optJSONObject(i) ?: return@mapNotNull null
+                val id = library.textOrNull("id") ?: return@mapNotNull null
+                BrowseLibraryEntry(id, library.textOrNull("title") ?: id) to parseBooks(library.optJSONArray("books"))
+            }
+            return ShelfBrowseRepository(parseBooks(json.optJSONArray("continueListening")), parsedLibraries)
+        }
+
+        private fun parseBooks(array: org.json.JSONArray?): List<BrowseBookEntry> =
+            (0 until (array?.length() ?: 0)).mapNotNull { i ->
+                val book = array?.optJSONObject(i) ?: return@mapNotNull null
+                val id = book.textOrNull("id") ?: return@mapNotNull null
+                BrowseBookEntry(id, book.textOrNull("title") ?: id, book.textOrNull("author"))
+            }
+
+        /** `optString` turns an explicit JSON null into the text "null"; treat it, and blank, as absent. */
+        private fun JSONObject.textOrNull(name: String): String? =
+            if (isNull(name)) null else optString(name, "").takeIf { it.isNotBlank() }
     }
 }
 

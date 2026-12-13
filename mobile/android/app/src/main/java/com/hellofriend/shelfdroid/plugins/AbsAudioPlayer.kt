@@ -17,9 +17,12 @@ import com.hellofriend.shelfdroid.data.AudioTrack
 import com.hellofriend.shelfdroid.data.PlaybackSession
 import com.hellofriend.shelfdroid.data.SessionMetadata
 import com.hellofriend.shelfdroid.managers.SleepTimerOptions
+import com.hellofriend.shelfdroid.player.BrowseRepository
 import com.hellofriend.shelfdroid.player.ChapterNavigator
+import com.hellofriend.shelfdroid.player.PlayRequestForwarder
 import com.hellofriend.shelfdroid.player.PlayerNotificationService
 import com.hellofriend.shelfdroid.player.PlayerSnapshot
+import com.hellofriend.shelfdroid.player.ShelfBrowseRepository
 
 /**
  * Capacitor bridge implementing the exact TS-side contract
@@ -34,6 +37,20 @@ class AbsAudioPlayer : Plugin() {
     private var service: PlayerNotificationService? = null
     private var bound = false
 
+    /** Android Auto play-from-id / voice search, resolved by the service's preparer (FND-00466):
+     * sent to JS as a `playRequested` event, retained until a listener consumes it so a request
+     * that lands before `PlayerProvider` subscribes is not lost. */
+    private val playRequestForwarder = PlayRequestForwarder { libraryItemId, mediaId ->
+        val payload = JSObject()
+        payload.put("libraryItemId", libraryItemId)
+        payload.put("mediaId", mediaId)
+        notifyListeners(PlayRequestForwarder.EVENT, payload, true)
+    }
+
+    /** Shelves JS pushed before the service bound; applied on connect. */
+    @Volatile
+    private var pendingShelves: BrowseRepository? = null
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val local = binder as PlayerNotificationService.LocalBinder
@@ -43,6 +60,12 @@ class AbsAudioPlayer : Plugin() {
                 override fun onPlayerState(snapshot: PlayerSnapshot) {
                     notifyListeners("playerState", nativePlayerStateJs(snapshot))
                 }
+            }
+            svc.playbackRequestListener = playRequestForwarder
+            pendingShelves?.let { shelves ->
+                pendingShelves = null
+                // Off the main thread: the catalog rebuild reads the offline catalog from disk.
+                bridge.execute { svc.setBrowseRepository(shelves) }
             }
             bound = true
         }
@@ -161,6 +184,25 @@ class AbsAudioPlayer : Plugin() {
         onMainThread(call) { svc.setSleepTimer(seconds, options) }
     }
 
+    /** Android Auto browse shelves (FND-00466): `{continueListening, libraries}` as JS cached them,
+     * merged after the native offline catalog. Parsed and applied on the plugin thread (the merge
+     * reads the offline catalog from disk); held until connect when the service is not bound yet. */
+    @PluginMethod
+    fun setBrowseShelves(call: PluginCall) {
+        val repository = try {
+            ShelfBrowseRepository.fromJson(call.data)
+        } catch (e: Exception) {
+            return call.reject("Invalid browse shelves: ${e.message}", e)
+        }
+        val svc = service
+        if (svc == null) {
+            pendingShelves = repository
+        } else {
+            svc.setBrowseRepository(repository)
+        }
+        call.resolve()
+    }
+
     @PluginMethod
     fun getState(call: PluginCall) {
         val svc = service
@@ -228,6 +270,9 @@ class AbsAudioPlayer : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        // The service outlives this plugin (it keeps playing); stop routing Auto requests into a
+        // dead bridge, unless a newer plugin instance has already installed its own forwarder.
+        service?.let { if (it.playbackRequestListener === playRequestForwarder) it.playbackRequestListener = null }
         if (bound) {
             context.unbindService(connection)
             bound = false

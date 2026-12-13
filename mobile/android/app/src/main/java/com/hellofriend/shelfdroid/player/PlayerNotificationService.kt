@@ -338,21 +338,26 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else binder
 
-    /** Routes the home-screen widget's explicit service `PendingIntent`s (WI-1496 t900 Task 2)
-     * to the existing play/pause/jump command surface -- [MediaPlayerWidget.commandFor] is the
-     * single source of truth for action-string -> command mapping. */
+    /** Only the media-button start is handled here. The home-screen widget's buttons no longer
+     * start this service: it is exported (media-browser intent filter), so any app could send the
+     * widget actions. They go to the non-exported [MediaPlayerWidget] receiver instead, which
+     * calls [runWidgetCommand] on the already-running service. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             handleMediaButtonStart(intent)
-            return START_NOT_STICKY
         }
-        when (MediaPlayerWidget.commandFor(intent?.action)) {
+        return START_NOT_STICKY
+    }
+
+    /** A home-screen widget button (WI-1496 t900 Task 2), mapped by [MediaPlayerWidget.commandFor]
+     * onto the existing play/pause/jump surface. Main thread (the widget receiver's `onReceive`). */
+    fun runWidgetCommand(command: PlayerCommand) {
+        if (!::player.isInitialized) return
+        when (command) {
             PlayerCommand.PLAY_PAUSE -> if (player.isPlaying) pause() else play()
             PlayerCommand.JUMP_BACK -> jumpBackward()
             PlayerCommand.JUMP_FORWARD -> jumpForward()
-            null -> Unit
         }
-        return START_NOT_STICKY
     }
 
     /** Being a media-browser service makes `MediaButtonReceiver` (the session's media-button
