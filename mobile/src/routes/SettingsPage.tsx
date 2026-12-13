@@ -1,11 +1,12 @@
 import { Capacitor } from '@capacitor/core'
-import { ChangeEvent, ReactNode } from 'react'
+import { ChangeEvent, ReactNode, useState } from 'react'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { useAuth } from '../auth/AuthProvider'
 import SelectField from '../components/SelectField'
 import Btn from '../components/ui/Btn'
 import ToggleSwitch from '../components/ui/ToggleSwitch'
 import { useDownloads } from '../downloads/DownloadProvider'
+import { exportLogs } from '../logs/exportLogs'
 import AbsFileSystemNative from '../native/absFileSystemPlugin'
 import { useSettings } from '../settings/SettingsProvider'
 import { DownloadDestination, ThemeOption } from '../settings/settingsTypes'
@@ -40,6 +41,7 @@ export default function SettingsPage() {
   const { settings, update } = useSettings()
   const { state, logout } = useAuth()
   const { queue } = useDownloads()
+  const [exportStatus, setExportStatus] = useState<string | null>(null)
 
   const storageUsageBytes = queue.filter((entry) => entry.state === 'complete').reduce((sum, entry) => sum + entry.bytesDownloaded, 0)
 
@@ -54,11 +56,16 @@ export default function SettingsPage() {
     update({ downloadDestination: destination })
   }
 
-  function handleExportLogs() {
-    // No native log-capture surface exists yet (deferred after v1, see docs/mobile-parity.md) --
-    // this is a placeholder that never throws, so the control is present without claiming a
-    // capability the app doesn't have.
-    window.alert('Log export is not yet available in this build.')
+  async function handleExportLogs() {
+    try {
+      const result = await exportLogs()
+      setExportStatus(
+        result.method === 'share' ? 'Logs shared.' : result.method === 'cancelled' ? 'Export cancelled.' : `Logs saved as ${result.fileName}.`
+      )
+    } catch (error) {
+      console.error('Log export failed', error)
+      setExportStatus('Could not export logs.')
+    }
   }
 
   return (
@@ -162,9 +169,14 @@ export default function SettingsPage() {
 
       <SettingsSection title="Diagnostics">
         <div className="py-3">
-          <Btn size="small" onClick={handleExportLogs} className="w-full justify-center">
+          <Btn size="small" onClick={() => void handleExportLogs()} className="w-full justify-center">
             Export logs
           </Btn>
+          {exportStatus && (
+            <p role="status" className="text-foreground-subdued mt-2 text-center text-xs">
+              {exportStatus}
+            </p>
+          )}
         </div>
       </SettingsSection>
     </div>

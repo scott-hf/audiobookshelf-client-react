@@ -57,7 +57,7 @@ Every row carries one of exactly three dispositions: `implemented`,
 | --- | --- | --- |
 | Single-server login/logout | implemented | `SettingsPage.tsx` Connection section (`useAuth().logout`), `auth/AuthProvider.tsx`/`auth/session.ts` |
 | Multi-server / multi-account switching | not applicable | This stack's `SessionVault` (`native/secureSession.ts`) persists exactly one active session by design (t600) -- no multi-account concept exists anywhere in the auth layer to switch between |
-| Log export | deferred after v1 | `SettingsPage.tsx` ships an "Export logs" control that never throws, but there is no native log-capture surface behind it yet -- no destination finding filed yet |
+| Log export | implemented (unit-tested; on-device share sheet unproven, t9100) | `SettingsPage.tsx` "Export logs" -> `logs/exportLogs.ts`: text file from the `logs/logBuffer.ts` ring buffer (300 entries, `localStorage`-persisted, tokens redacted; captures `console.warn`/`error`, uncaught errors, app events), handed to `navigator.share({files})`, else a blob download. No Capacitor Share/Filesystem plugin is installed, so on a WebView without file-share support the fallback is a blob download whose on-device behaviour is unverified |
 
 ## Android Auto
 
@@ -94,4 +94,4 @@ Every row carries one of exactly three dispositions: `implemented`,
 
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
-| Theme selection (dark/light/black) | implemented | `theme`, `SettingsPage.tsx` -- selecting a theme currently only persists the preference; it is not yet wired to actually restyle the app (no destination finding filed yet) |
+| Theme selection (dark/light/black) | implemented | `theme`, `SettingsPage.tsx`, `theme/applyTheme.ts` -- `SettingsProvider` sets `theme-dark\|light\|black` (from `theme/themes.css`) on `<html>`; the persisted theme is applied synchronously at module import (before first paint) and re-applied after settings hydrate. Unit-tested; visual check on device is t9100 |
