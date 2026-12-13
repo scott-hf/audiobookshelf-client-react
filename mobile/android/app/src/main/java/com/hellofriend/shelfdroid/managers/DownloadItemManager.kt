@@ -100,6 +100,8 @@ class DownloadItemManager(
     private val refreshToken: (itemId: String) -> String? = tokenProvider,
     private val connectivity: ConnectivityPolicy = ALWAYS_ALLOWED,
     private val diskSpace: DiskSpacePolicy = ALWAYS_AVAILABLE,
+    /** The user-chosen SAF download folder, when the host supports one (null = internal only). */
+    private val safDestination: SafDestination? = null,
     private val listener: DownloadEventListener = DownloadEventListener.NOOP,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     maxConcurrentParts: Int = MAX_CONCURRENT_PARTS
@@ -191,11 +193,28 @@ class DownloadItemManager(
             repository.remove(item.id)
         }
         cancelledIds.remove(item.id)
+        resolveSafDestination(item)
         queue[item.id] = item
         repository.save(item)
         listener.onItemUpdated(item)
         startNextParts(item)
         notifyQueueChanged()
+    }
+
+    /** Keeps the requested SAF destination only while its persisted grant is still usable; a lost
+     * permission or an unwritable tree sends this book to app storage and says so in [DownloadItem.notice]. */
+    private fun resolveSafDestination(item: DownloadItem) {
+        val tree = item.safTreeUri?.takeIf { it.isNotBlank() }
+        if (tree == null) {
+            item.safTreeUri = null
+            return
+        }
+        val usable = runCatching { safDestination?.isWritable(tree) == true }.getOrDefault(false)
+        if (!usable) {
+            item.safTreeUri = null
+            item.notice = SAF_FALLBACK_NOTICE
+            LOG.warning("SAF folder for ${item.id} is not writable; using app storage")
+        }
     }
 
     fun listQueue(): List<DownloadItem> = queue.values.toList()
@@ -356,6 +375,14 @@ class DownloadItemManager(
             }
             deleteExtraFiles(item)
         }
+        // A book published to a SAF folder lives there, not in app storage: delete that copy too
+        // (the queue row may be gone, so also look the folder up through the local library row).
+        val safFolders = LinkedHashSet<String>()
+        matches.values.forEach { item -> item.safFolderUri?.let(safFolders::add) }
+        runCatching { repository.localItems() }.getOrDefault(emptyList())
+            .filter { it.libraryItemId == libraryItemId && it.folderUri.startsWith("content://") }
+            .forEach { safFolders.add(it.folderUri) }
+        safFolders.forEach { folder -> runCatching { safDestination?.deleteFolder(folder) } }
         repository.removeLocalItem(libraryItemId)
     }
 
@@ -572,8 +599,8 @@ class DownloadItemManager(
      * caller's thread) and then register the book. A missing or failed cover/ebook never prevents
      * the registration -- the audio is already safely on disk. */
     private fun finalizeItem(item: DownloadItem) {
-        val needsCover = !item.coverServerPath.isNullOrBlank() && item.coverPath?.let { File(it).isFile } != true
-        val needsEbook = !item.ebookServerPath.isNullOrBlank() && item.ebookPath?.let { File(it).isFile } != true
+        val needsCover = !item.coverServerPath.isNullOrBlank() && item.coverPath?.let(::isPresent) != true
+        val needsEbook = !item.ebookServerPath.isNullOrBlank() && item.ebookPath?.let(::isPresent) != true
         if (!needsCover && !needsEbook) {
             finishItem(item)
             return
@@ -705,11 +732,17 @@ class DownloadItemManager(
         refreshAggregates(item)
         if (item.totalBytes <= 0L || item.totalBytes < item.bytesDownloaded) item.totalBytes = item.bytesDownloaded
         val folder = item.parts.firstOrNull()?.let { File(it.finalDestinationPath).parentFile }
+        publishToSaf(item, folder)
+        // Cancelled while the copy ran: drop the published copy instead of registering the book.
+        if (isCancelled(item.id)) {
+            item.safFolderUri?.let { uri -> runCatching { safDestination?.deleteFolder(uri) } }
+            return
+        }
         repository.saveLocalItem(
             LocalLibraryItem(
                 libraryItemId = item.libraryItemId,
                 serverConnectionId = item.serverConnectionId,
-                folderUri = folder?.absolutePath ?: "",
+                folderUri = item.safFolderUri ?: folder?.absolutePath ?: "",
                 manifestJson = manifestJsonFor(item),
                 completedAt = System.currentTimeMillis()
             )
@@ -720,6 +753,37 @@ class DownloadItemManager(
         listener.onItemComplete(item)
         notifyQueueChanged()
     }
+
+    /** Copies the finished book (audio, cover, ebook) under the user's SAF folder and repoints the
+     * item at the `content://` copies, then removes the app-private ones. Any failure (grant lost
+     * mid-download, copy error) keeps the book in app storage and records a [DownloadItem.notice]
+     * -- the download itself never fails because of the destination. */
+    private fun publishToSaf(item: DownloadItem, folder: File?) {
+        val tree = item.safTreeUri ?: return
+        val internalFiles = ArrayList<File>()
+        item.parts.sortedBy { it.trackIndex }.forEach { internalFiles.add(File(it.finalDestinationPath)) }
+        item.coverPath?.takeIf { !it.startsWith("content://") }?.let { internalFiles.add(File(it)) }
+        item.ebookPath?.takeIf { !it.startsWith("content://") }?.let { internalFiles.add(File(it)) }
+        val published = runCatching {
+            safDestination?.takeIf { it.isWritable(tree) }?.publish(tree, FolderScanner.safeId(item.libraryItemId), internalFiles)
+        }.getOrNull()
+        if (published == null || internalFiles.any { published.fileUris[it.name] == null }) {
+            published?.folderUri?.let { uri -> runCatching { safDestination?.deleteFolder(uri) } }
+            item.safFolderUri = null
+            item.notice = SAF_PUBLISH_FAILED_NOTICE
+            LOG.warning("Publishing ${item.id} to the SAF folder failed; keeping it in app storage")
+            return
+        }
+        item.parts.forEach { part -> part.publishedUri = published.fileUris[File(part.finalDestinationPath).name] }
+        item.coverPath?.let { path -> published.fileUris[File(path).name]?.let { item.coverPath = it } }
+        item.ebookPath?.let { path -> published.fileUris[File(path).name]?.let { item.ebookPath = it } }
+        item.safFolderUri = published.folderUri
+        // Bytes now live in the user's folder; free the app-private copy.
+        internalFiles.forEach { it.delete() }
+        folder?.delete()
+    }
+
+    private fun isPresent(path: String): Boolean = path.startsWith("content://") || File(path).isFile
 
     private fun refreshAggregates(item: DownloadItem) {
         item.bytesDownloaded = item.parts.sumOf { it.bytesDownloaded }
@@ -753,7 +817,7 @@ class DownloadItemManager(
                     .put("trackIndex", part.trackIndex)
                     .put("duration", part.duration)
                     .put("filename", part.filename)
-                    .put("path", part.finalDestinationPath)
+                    .put("path", part.publishedUri ?: part.finalDestinationPath)
                     .put("size", File(part.finalDestinationPath).takeIf { it.isFile }?.length() ?: part.bytesDownloaded)
                     .put("sizeVerified", part.contentLength > 0L)
             )
@@ -767,8 +831,8 @@ class DownloadItemManager(
         item.narrator?.takeIf { it.isNotBlank() }?.let { manifest.put("narrator", it) }
         val totalDuration = item.duration.takeIf { it > 0.0 } ?: item.parts.sumOf { it.duration }
         if (totalDuration > 0.0) manifest.put("duration", totalDuration)
-        item.coverPath?.takeIf { File(it).isFile }?.let { manifest.put("coverPath", it) }
-        item.ebookPath?.takeIf { File(it).isFile }?.let { manifest.put("ebookPath", it) }
+        item.coverPath?.takeIf(::isPresent)?.let { manifest.put("coverPath", it) }
+        item.ebookPath?.takeIf(::isPresent)?.let { manifest.put("ebookPath", it) }
         item.chaptersJson?.let { raw ->
             runCatching { org.json.JSONArray(raw) }.getOrNull()?.takeIf { it.length() > 0 }?.let { manifest.put("chapters", it) }
         }
@@ -800,6 +864,8 @@ class DownloadItemManager(
         const val MAX_CONCURRENT_PARTS = 3
         const val COVER_BASENAME = "cover"
         const val EBOOK_BASENAME = "ebook"
+        const val SAF_FALLBACK_NOTICE = "The chosen download folder is no longer available, so this book is being saved to app storage instead."
+        const val SAF_PUBLISH_FAILED_NOTICE = "Could not copy this book to the chosen download folder, so it was kept in app storage."
         private val EBOOK_MIME_EXTENSIONS = mapOf(
             "application/epub+zip" to "epub",
             "application/pdf" to "pdf",

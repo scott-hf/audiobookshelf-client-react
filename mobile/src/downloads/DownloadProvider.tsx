@@ -78,6 +78,29 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     return stored?.wifiOnly ?? DefaultMobileSettings.wifiOnly
   }, [contextWifiOnly])
 
+  const contextDestination = settingsContext?.settings.downloadDestination
+  const contextFolderUri = settingsContext?.settings.downloadFolderUri
+
+  /** The SAF folder new downloads go to, or undefined for app storage (destination `internal`, or
+   * `saf` with no folder picked yet). Same context-else-persisted resolution as the Wi-Fi setting. */
+  const resolveSafFolderUri = useCallback(async (): Promise<string | undefined> => {
+    if (settingsContext !== undefined) return contextDestination === 'saf' ? contextFolderUri || undefined : undefined
+    const stored = await localSettingsStorage.read()
+    return stored?.downloadDestination === 'saf' ? stored.downloadFolderUri || undefined : undefined
+  }, [settingsContext, contextDestination, contextFolderUri])
+
+  // A note from the native side about where a book is being stored (SAF fallback). Shown once per
+  // distinct message per book until dismissed.
+  const [notice, setNotice] = useState<string | null>(null)
+  const shownNotices = useRef(new Set<string>())
+  const showNotice = useCallback((key: string, message: string | null | undefined) => {
+    if (!message) return
+    const marker = `${key}:${message}`
+    if (shownNotices.current.has(marker)) return
+    shownNotices.current.add(marker)
+    setNotice(message)
+  }, [])
+
   const pushWifiOnly = useCallback(async () => {
     try {
       await AbsDownloaderNative.setWifiOnly({ wifiOnly: await resolveWifiOnly() })
@@ -88,6 +111,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
   }, [resolveWifiOnly])
 
   const applyEvent = useCallback((raw: RawDownloadEvent) => {
+    showNotice(raw.id, raw.notice)
     const snapshot = toDownloadSnapshot(raw)
     // A cancelled download is gone natively; keeping its row would also block a re-download.
     if (snapshot.state === 'cancelled') {
@@ -99,7 +123,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
       if (index === -1) return [snapshot, ...prev]
       return prev.map((entry, i) => (i === index ? snapshot : entry))
     })
-  }, [])
+  }, [showNotice])
 
   const refreshLocalItems = useCallback(async () => {
     if (!isNative) return
@@ -195,7 +219,8 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
             detailed = item
           }
         }
-        await AbsDownloaderNative.enqueue({
+        const safFolderUri = await resolveSafFolderUri()
+        const enqueued = await AbsDownloaderNative.enqueue({
           libraryItemId: item.id,
           title: item.media.metadata.title,
           session,
@@ -208,6 +233,9 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
           coverPath: `/api/items/${encodeURIComponent(item.id)}/cover`,
           // Only when the server has an ebook for this item; the native side fetches it best-effort.
           ebookPath: ebookDownloadPath(item, detailed),
+          // The user's chosen SAF folder; omitted for app storage. The native side falls back to
+          // app storage if the permission was lost, and reports it as `notice`.
+          ...(safFolderUri ? { safFolderUri } : {}),
           metadata: {
             author: detailed.media.metadata.authorName ?? undefined,
             narrator: detailed.media.metadata.narratorName ?? undefined,
@@ -215,6 +243,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
             chapters: detailed.media.chapters ?? undefined
           }
         })
+        showNotice(item.id, enqueued?.notice)
         // We are online (this session was just opened), so remember where the server has this book:
         // an offline first play has no session to ask and would otherwise start at 0:00. Refreshed
         // again on completion; never overwrites a position this device actually listened to.
@@ -227,7 +256,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
         await closeSessionQuietly(client, session)
       }
     },
-    [isNative, queue, localItems, client, pushWifiOnly, refreshCachedServerProgress]
+    [isNative, queue, localItems, client, pushWifiOnly, resolveSafFolderUri, showNotice, refreshCachedServerProgress]
   )
 
   const pause = useCallback(
@@ -265,7 +294,23 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     [isNative, refreshLocalItems]
   )
 
-  return <DownloadContext.Provider value={{ queue, localItems, isLocal, download, pause, resume, cancel, remove }}>{children}</DownloadContext.Provider>
+  return (
+    <DownloadContext.Provider value={{ queue, localItems, isLocal, download, pause, resume, cancel, remove }}>
+      {children}
+      {notice && (
+        <div
+          role="status"
+          data-testid="download-notice"
+          className="bg-primary border-border text-foreground fixed inset-x-3 bottom-20 z-50 flex items-start justify-between gap-3 rounded-md border p-3 text-sm shadow-lg"
+        >
+          <span>{notice}</span>
+          <button type="button" className="text-foreground-muted shrink-0 underline" onClick={() => setNotice(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+    </DownloadContext.Provider>
+  )
 }
 
 export function useDownloads(): DownloadContextValue {

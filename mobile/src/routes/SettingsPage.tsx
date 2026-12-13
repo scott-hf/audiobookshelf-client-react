@@ -27,6 +27,16 @@ function formatBytes(bytes: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`
 }
 
+/** Readable name for a SAF tree URI such as `content://.../tree/primary%3AAudiobooks` -> `primary:Audiobooks`. */
+function downloadFolderLabel(folderUri: string): string {
+  const tree = folderUri.split('/tree/')[1] ?? folderUri
+  try {
+    return decodeURIComponent(tree)
+  } catch {
+    return tree
+  }
+}
+
 function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="mb-5">
@@ -45,13 +55,24 @@ export default function SettingsPage() {
 
   const storageUsageBytes = queue.filter((entry) => entry.state === 'complete').reduce((sum, entry) => sum + entry.bytesDownloaded, 0)
 
+  /** Runs the OS folder picker and stores the chosen tree. A cancelled picker (`folderUri: null`) or
+   * a failure changes nothing, so the destination stays what it was. */
+  async function pickDownloadFolder() {
+    try {
+      const result = await AbsFileSystemNative.chooseDownloadFolder()
+      const folderUri = result?.folderUri
+      if (!folderUri) return
+      update({ downloadDestination: 'saf', downloadFolderUri: folderUri })
+    } catch (error) {
+      console.error('Choosing the download folder failed', error)
+    }
+  }
+
   async function handleDownloadDestinationChange(event: ChangeEvent<HTMLSelectElement>) {
     const destination = event.target.value as DownloadDestination
     if (destination === 'saf' && Capacitor.isNativePlatform()) {
-      // Deferred: folder-picker result isn't wired into MobileSettings yet (no persisted
-      // folderUri field on this settings shape) -- see docs/mobile-parity.md's SAF row. Calling
-      // it here still lets the OS picker run so the choice isn't silently swallowed.
-      await AbsFileSystemNative.chooseDownloadFolder()
+      await pickDownloadFolder()
+      return
     }
     update({ downloadDestination: destination })
   }
@@ -140,6 +161,17 @@ export default function SettingsPage() {
           <option value="internal">App storage</option>
           <option value="saf">Choose folder…</option>
         </SelectField>
+
+        {settings.downloadDestination === 'saf' && settings.downloadFolderUri && (
+          <div className="flex items-center justify-between gap-3 py-3 text-sm">
+            <span className="text-foreground min-w-0 truncate" data-testid="download-folder-label">
+              {downloadFolderLabel(settings.downloadFolderUri)}
+            </span>
+            <Btn size="small" onClick={() => void pickDownloadFolder()}>
+              Change folder
+            </Btn>
+          </div>
+        )}
 
         <p className="text-foreground-subdued flex items-center justify-between py-3 text-sm">
           Local storage used

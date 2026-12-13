@@ -24,6 +24,9 @@ export interface MobileSettings {
   sleepTimerFadeOut: boolean
   wifiOnly: boolean
   downloadDestination: DownloadDestination
+  /** SAF tree URI the user picked for the `'saf'` destination (persisted read/write grant taken
+   * natively). Optional: absent until a folder was chosen, and ignored for `'internal'`. */
+  downloadFolderUri?: string
   theme: ThemeOption
 }
 

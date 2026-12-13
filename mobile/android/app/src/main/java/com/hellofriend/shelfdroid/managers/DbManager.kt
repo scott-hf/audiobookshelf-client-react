@@ -188,6 +188,8 @@ class DbManager(private val baseDir: File) {
             obj.put("ebookServerPath", item.ebookServerPath)
             obj.put("ebookPath", item.ebookPath)
             obj.put("chaptersJson", item.chaptersJson)
+            obj.put("safTreeUri", item.safTreeUri)
+            obj.put("safFolderUri", item.safFolderUri)
             val parts = JSONArray()
             item.parts.forEach { parts.put(downloadItemPartToJson(it)) }
             obj.put("parts", parts)
@@ -216,6 +218,8 @@ class DbManager(private val baseDir: File) {
                 ebookServerPath = optStringOrNull(obj, "ebookServerPath"),
                 ebookPath = optStringOrNull(obj, "ebookPath"),
                 chaptersJson = optStringOrNull(obj, "chaptersJson"),
+                safTreeUri = optStringOrNull(obj, "safTreeUri"),
+                safFolderUri = optStringOrNull(obj, "safFolderUri"),
                 parts = parts
             )
         }

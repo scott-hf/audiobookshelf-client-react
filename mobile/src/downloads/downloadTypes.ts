@@ -45,6 +45,8 @@ export interface RawDownloadEvent {
   totalBytes: number
   state: DownloadState
   error?: string | null
+  /** Native note about where the book is being stored (SAF fallback); see `AbsDownloader.snapshotJs`. */
+  notice?: string | null
 }
 
 /** Maps a raw native download event into the stable `DownloadSnapshot` contract: clamps

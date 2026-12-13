@@ -95,6 +95,9 @@ dependencies {
     // SAF folder picking for offline downloads (WI-1496 t800 Task 2) -- ActivityResult contract
     // AbsFileSystem's chooseDownloadFolder() uses via Plugin.startActivityForResult.
     implementation "androidx.activity:activity-ktx:$androidxActivityVersion"
+    // DocumentFile for writing finished downloads into the user's chosen SAF folder
+    // (DocumentFileSafDestination, WI-3940 t2200).
+    implementation "androidx.documentfile:documentfile:1.0.0"
     implementation "com.github.bumptech.glide:glide:$glide_version"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:$kotlin_coroutines_version"
     // Authenticated range-request downloader (WI-1496 t800 Task 3, InternalDownloadManager).
