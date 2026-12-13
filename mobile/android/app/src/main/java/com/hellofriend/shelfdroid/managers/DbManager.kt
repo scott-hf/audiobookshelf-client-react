@@ -185,6 +185,8 @@ class DbManager(private val baseDir: File) {
             obj.put("duration", item.duration)
             obj.put("coverServerPath", item.coverServerPath)
             obj.put("coverPath", item.coverPath)
+            obj.put("ebookServerPath", item.ebookServerPath)
+            obj.put("ebookPath", item.ebookPath)
             obj.put("chaptersJson", item.chaptersJson)
             val parts = JSONArray()
             item.parts.forEach { parts.put(downloadItemPartToJson(it)) }
@@ -211,6 +213,8 @@ class DbManager(private val baseDir: File) {
                 duration = obj.optDouble("duration", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 coverServerPath = optStringOrNull(obj, "coverServerPath"),
                 coverPath = optStringOrNull(obj, "coverPath"),
+                ebookServerPath = optStringOrNull(obj, "ebookServerPath"),
+                ebookPath = optStringOrNull(obj, "ebookPath"),
                 chaptersJson = optStringOrNull(obj, "chaptersJson"),
                 parts = parts
             )

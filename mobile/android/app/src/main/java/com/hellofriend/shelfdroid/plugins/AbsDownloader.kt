@@ -29,8 +29,9 @@ import java.io.File
  * whose `audioTracks` is the ONLY track/file info available here. Cover support was added later
  * as an additive, optional contract extension: `coverPath` (server-relative cover URL, fetched
  * best-effort by `DownloadItemManager` once the audio is complete) and `metadata`
- * (`author`/`narrator`/`duration`/`chapters`, copied into the manifest). Ebooks are still not
- * downloaded.
+ * (`author`/`narrator`/`duration`/`chapters`, copied into the manifest). The ebook follows the
+ * same pattern: an optional `ebookPath` (server-relative) fetched best-effort after the audio and
+ * recorded in the manifest as `ebookPath`.
  */
 @CapacitorPlugin(name = "AbsDownloader")
 class AbsDownloader : Plugin() {
@@ -110,6 +111,7 @@ class AbsDownloader : Plugin() {
             narrator = metadata?.optString("narrator", "")?.takeIf { it.isNotBlank() },
             duration = metadata?.optDouble("duration", 0.0)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
             coverServerPath = call.getString("coverPath")?.takeIf { it.isNotBlank() },
+            ebookServerPath = call.getString("ebookPath")?.takeIf { it.isNotBlank() },
             chaptersJson = metadata?.optJSONArray("chapters")?.takeIf { it.length() > 0 }?.toString(),
             parts = parts
         )

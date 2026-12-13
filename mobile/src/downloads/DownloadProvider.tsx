@@ -9,7 +9,7 @@ import { cacheServerProgress, localOfflineProgressStorage } from '../player/offl
 import { SettingsContext } from '../settings/SettingsProvider'
 import { DefaultMobileSettings, localSettingsStorage } from '../settings/settingsTypes'
 import type { AbsLibraryItem, AbsPlaybackSession } from '../types/abs'
-import { DownloadSnapshot, LocalLibraryItem, RawDownloadEvent, toDownloadSnapshot, withoutOrphanedComplete } from './downloadTypes'
+import { DownloadSnapshot, LocalLibraryItem, RawDownloadEvent, ebookDownloadPath, toDownloadSnapshot, withoutOrphanedComplete } from './downloadTypes'
 
 export interface DownloadContextValue {
   queue: DownloadSnapshot[]
@@ -206,6 +206,8 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
           // (`downloads/{serverConnectionId}/{libraryItemId}`, see `FolderScanner.finalInternalPath`).
           serverConnectionId: serverUrl,
           coverPath: `/api/items/${encodeURIComponent(item.id)}/cover`,
+          // Only when the server has an ebook for this item; the native side fetches it best-effort.
+          ebookPath: ebookDownloadPath(item, detailed),
           metadata: {
             author: detailed.media.metadata.authorName ?? undefined,
             narrator: detailed.media.metadata.narratorName ?? undefined,

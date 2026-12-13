@@ -49,7 +49,8 @@ Every row carries one of exactly three dispositions: `implemented`,
 | Download destination: SAF (choose folder) | deferred after v1 | `SettingsPage.tsx` invokes `AbsFileSystemNative.chooseDownloadFolder()` on selection, but the resulting folder URI is not yet persisted into `MobileSettings` or read back by the downloader (t800's `AbsDownloader.kt` always uses its own internal path) -- no destination finding filed yet |
 | Local storage usage display | implemented | `SettingsPage.tsx` sums `bytesDownloaded` across `complete` entries in the download queue; this is downloaded-audio-bytes only, not full on-disk usage (covers/manifests not measured) |
 | Offline downloads (audio tracks) | implemented | t800 (`DownloadProvider`, `AbsDownloader.kt`) |
-| Offline downloads: cover art / ebook files | deferred after v1 | FND-00465 |
+| Offline downloads: cover art | implemented | `AbsDownloader` `coverPath` -> `DownloadItemManager.fetchCover`; manifest `coverPath` |
+| Offline downloads: ebook file | implemented (JVM-tested; on-device proof pending t9100) | `DownloadProvider` passes optional `ebookPath` (`/api/items/{id}/ebook`) only when the item has an ebook; `DownloadItemManager.fetchEbook` fetches it best-effort after the audio (failure never blocks registration), manifest `ebookPath`, deleted with the item. No in-app ebook reader exists, so there is no 'ebook downloaded' indicator yet |
 
 ## Connection / account management
 

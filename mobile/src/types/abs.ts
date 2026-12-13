@@ -95,6 +95,10 @@ export interface AbsLibraryItemMedia {
   /** The book's audio files in play order, with whole-book `startOffset`s (seconds). Expanded item
    * only. The player falls back to these as chapters when a multi-file book has none. */
   tracks?: AbsMediaTrack[] | null
+  /** Present when the server holds an ebook for this item (expanded item: the file; list results
+   * carry only `ebookFormat`, e.g. "epub"/"pdf"). Used to decide whether to download the ebook. */
+  ebookFile?: { ino?: string | null; ebookFormat?: string | null } | null
+  ebookFormat?: string | null
 }
 
 /** One audio file on an expanded item's `media.tracks`. */

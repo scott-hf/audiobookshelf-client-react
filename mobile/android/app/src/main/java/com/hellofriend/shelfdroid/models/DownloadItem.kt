@@ -35,6 +35,10 @@ data class DownloadItem(
     var coverServerPath: String? = null,
     /** Absolute path of the locally stored cover, set only after it was downloaded successfully. */
     var coverPath: String? = null,
+    /** Server-relative (or absolute) ebook URL to fetch best-effort after the audio; null/blank = none. */
+    var ebookServerPath: String? = null,
+    /** Absolute path of the locally stored ebook, set only after it was downloaded successfully. */
+    var ebookPath: String? = null,
     /** Chapter list as a JSON array string (`[{id,start,end,title}]`); null when unknown. */
     var chaptersJson: String? = null,
     val parts: MutableList<DownloadItemPart> = mutableListOf()

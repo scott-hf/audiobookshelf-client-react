@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { toDownloadSnapshot, withoutOrphanedComplete, type LocalLibraryItem } from './downloadTypes'
+import type { AbsLibraryItem } from '../types/abs'
+import { ebookDownloadPath, toDownloadSnapshot, withoutOrphanedComplete, type LocalLibraryItem } from './downloadTypes'
 
 describe('toDownloadSnapshot', () => {
   it('clamps aggregate progress and distinguishes queued from complete', () => {
@@ -33,6 +34,27 @@ describe('toDownloadSnapshot', () => {
   it('defaults libraryItemId/title/error when absent from the raw event', () => {
     const snapshot = toDownloadSnapshot({ id: 'b4', bytesDownloaded: 10, totalBytes: 40, state: 'paused' })
     expect(snapshot).toMatchObject({ id: 'b4', libraryItemId: '', title: '', progressPercent: 25, error: null })
+  })
+})
+
+describe('ebookDownloadPath', () => {
+  const book = (id: string, media: Record<string, unknown> = {}): AbsLibraryItem => ({ id, libraryId: 'l', media: { metadata: { title: 't' }, ...media } })
+
+  it('returns the server-relative ebook URL when the list item carries an ebook format', () => {
+    expect(ebookDownloadPath(book('b1', { ebookFormat: 'epub' }))).toBe('/api/items/b1/ebook')
+  })
+
+  it('returns it when only the expanded item has the ebook file', () => {
+    expect(ebookDownloadPath(book('b1'), book('b1', { ebookFile: { ino: '1', ebookFormat: 'pdf' } }))).toBe('/api/items/b1/ebook')
+  })
+
+  it('is undefined for an audio-only item, so the enqueue carries no ebookPath', () => {
+    expect(ebookDownloadPath(book('b1'), book('b1'))).toBeUndefined()
+    expect(ebookDownloadPath(book('b1', { ebookFile: null, ebookFormat: null }))).toBeUndefined()
+  })
+
+  it('url-encodes the item id', () => {
+    expect(ebookDownloadPath(book('a b', { ebookFormat: 'epub' }))).toBe('/api/items/a%20b/ebook')
   })
 })
 
