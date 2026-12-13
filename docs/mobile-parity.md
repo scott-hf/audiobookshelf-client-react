@@ -32,9 +32,9 @@ Every row carries one of exactly three dispositions: `implemented`,
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
 | Sleep timer default duration | implemented | `sleepTimerDefaultMs`, `SettingsPage.tsx` (native `AbsAudioPlayerPlugin.setSleepTimer` already exists from t700) |
-| Shake-to-reset sleep timer + sensitivity | deferred after v1 | No destination finding filed yet -- follow-up needed |
+| Shake-to-reset sleep timer | implemented (commit 5a5b9281; device-unverified, t9100) | `sleepTimerShakeReset` / `sleepTimerActivityReset` toggles in `SettingsPage.tsx`, passed as `shakeReset`/`activityReset` to `AbsAudioPlayerPlugin.setSleepTimer`; native restarts the timer on shake or screen-on/unlock. Shake sensitivity is not configurable (fixed native threshold) |
 | Auto sleep timer schedule (start/end time) | deferred after v1 | No destination finding filed yet -- follow-up needed |
-| Sleep timer fade-out | deferred after v1 | No destination finding filed yet -- follow-up needed |
+| Sleep timer fade-out | implemented (commit 5a5b9281; device-unverified, t9100) | `sleepTimerFadeOut` toggle in `SettingsPage.tsx` -> `fadeOut` on `setSleepTimer`; native fades the volume over the last 30 s |
 | Sleep timer reset vibration feedback | deferred after v1 | No destination finding filed yet -- follow-up needed |
 | Sleep timer "almost done" chime | deferred after v1 | No destination finding filed yet -- follow-up needed |
 
@@ -42,8 +42,8 @@ Every row carries one of exactly three dispositions: `implemented`,
 
 | Feature | Status | Notes / destination |
 | --- | --- | --- |
-| Wi-Fi-only downloads | implemented | `wifiOnly`, `SettingsPage.tsx` -- gateway/native download enqueue enforcement is a separate wiring step, not yet connected to this preference (see below) |
-| Enforcing `wifiOnly` at download-enqueue time | deferred after v1 | `DownloadProvider.download()` (t800) does not yet read `MobileSettings.wifiOnly` before enqueueing -- no destination finding filed yet |
+| Wi-Fi-only downloads | implemented (device-unverified, t9100) | `wifiOnly`, `SettingsPage.tsx`; `DownloadProvider` pushes it to `AbsDownloader`, and `DownloadServiceHost.setWifiOnly` enforces it natively with a `ConnectivityManager` check |
+| Enforcing `wifiOnly` at download-enqueue time | implemented | Enforced natively in `DownloadServiceHost` (not in the JS enqueue path), so queued/resumed downloads also respect it |
 | Streaming-over-cellular restriction | not applicable | ShelfDroid always streams over whatever connection is active; the donor's separate `streamingUsingCellular` ask/always/never prompt has no ShelfDroid equivalent UI yet, and blocking playback on connection type is out of scope for this stack |
 | Download destination: internal app storage | implemented | `downloadDestination: 'internal'`, `SettingsPage.tsx` |
 | Download destination: SAF (choose folder) | implemented (WI-3940 t2200; on-device proof pending t9100) | `SettingsPage.tsx` runs `AbsFileSystemNative.chooseDownloadFolder()` and persists the tree URI as `MobileSettings.downloadFolderUri` (a cancelled/failed picker changes nothing); `DownloadProvider` passes it as `safFolderUri` on enqueue. `AbsDownloader`/`DownloadItemManager` stream into app-private staging, then `publishToSaf` copies audio, cover and ebook under the tree (`DocumentFileSafDestination`) and repoints the manifest at `content://` URIs. If the persisted permission is lost or the tree is unwritable at enqueue time, or the copy fails, the book stays in app storage and the user gets a dismissible notice. Known gaps: disk is doubled while a book is copied; `FolderScanner` assumes `content://` folders are intact, so a grant lost after download is not detected |
