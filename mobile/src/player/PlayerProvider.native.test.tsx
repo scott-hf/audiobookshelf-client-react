@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { AbsClient } from '../api/absClient'
 import { AuthContext, type AuthContextValue } from '../auth/AuthProvider'
+import CastNative from '../native/castPlugin'
 import { PlayerProvider, usePlayer } from './PlayerProvider'
 
 // Force the native branch of PlayerProvider.play().
@@ -223,5 +224,67 @@ describe('PlayerProvider native path', () => {
     expect(nativePlugin.load).toHaveBeenCalledTimes(2)
     // The server's own progress (10s) is stale; the reload resumes from the preserved position.
     expect(nativePlugin.load.mock.calls[1][0].session.currentTime).toBe(1234)
+  })
+
+  it('casts a multi-file streamed book as the whole ordered queue (WI-3940 t2500)', async () => {
+    const castLoad = CastNative.load as ReturnType<typeof vi.fn>
+    castLoad.mockClear()
+    nativePlugin.getState.mockResolvedValue({ status: 'playing', itemId: 's-multi', currentTime: 300, duration: 750, error: null, rate: 1, playWhenReady: true })
+    const client = {
+      startSession: vi.fn().mockResolvedValue({
+        id: 's-multi',
+        libraryItemId: 'b2',
+        displayTitle: 'Long Book',
+        currentTime: 0,
+        audioTracks: [
+          { index: 1, contentUrl: '/api/items/b2/file/f2', duration: 180 },
+          { index: 0, contentUrl: '/api/items/b2/file/f1', duration: 240 }
+        ]
+      }),
+      closeSession: vi.fn().mockResolvedValue(undefined),
+      syncSession: vi.fn().mockResolvedValue(undefined),
+      getAccessToken: () => 'token',
+      getServerUrl: () => 'https://books.test'
+    } as unknown as AbsClient
+    const authValue: AuthContextValue = {
+      state: { status: 'authenticated', serverUrl: 'https://books.test' },
+      client,
+      acquisitionClient: null,
+      login: vi.fn(),
+      logout: vi.fn()
+    }
+
+    let api: ReturnType<typeof usePlayer> | null = null
+    function Capture() {
+      api = usePlayer()
+      return <span data-testid="captured-cast">captured</span>
+    }
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <PlayerProvider>
+          <Capture />
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await screen.findByTestId('captured-cast')
+    expect(api!.canCast()).toBe(false)
+    await act(async () => {
+      await api!.play('b2')
+    })
+    expect(api!.canCast()).toBe(true)
+    await act(async () => {
+      await api!.connectCast()
+    })
+
+    expect(castLoad).toHaveBeenCalledTimes(1)
+    const options = castLoad.mock.calls[0][0]
+    expect(options.title).toBe('Long Book')
+    expect(options.startTime).toBe(300)
+    expect(options.tracks).toEqual([
+      { contentUrl: 'https://books.test/api/items/b2/file/f1', duration: 240, offset: 0, contentType: 'audio/mpeg' },
+      { contentUrl: 'https://books.test/api/items/b2/file/f2', duration: 180, offset: 240, contentType: 'audio/mpeg' }
+    ])
+    expect(api!.isCasting()).toBe(true)
   })
 })

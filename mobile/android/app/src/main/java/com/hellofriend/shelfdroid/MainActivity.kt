@@ -7,6 +7,7 @@ import com.hellofriend.shelfdroid.plugins.AbsAudioPlayer
 import com.hellofriend.shelfdroid.plugins.AbsDatabase
 import com.hellofriend.shelfdroid.plugins.AbsDownloader
 import com.hellofriend.shelfdroid.plugins.AbsFileSystem
+import com.hellofriend.shelfdroid.plugins.CastPlugin
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -18,6 +19,8 @@ class MainActivity : BridgeActivity() {
         registerPlugin(AbsFileSystem::class.java)
         // WI-1496 t800 Task 3: the foreground downloader bridge.
         registerPlugin(AbsDownloader::class.java)
+        // WI-3940 t2500 (FND-00467): the native side of castPlugin.ts's registerPlugin('Cast').
+        registerPlugin(CastPlugin::class.java)
         super.onCreate(savedInstanceState)
 
         // ShelfDroid connects to a user-supplied, self-hosted Audiobookshelf server address,
