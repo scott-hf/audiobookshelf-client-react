@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
 import { mergeClasses } from '@/lib/merge-classes'
 import BookCover from '../components/BookCover'
+import CastButton from '../player/CastButton'
 import { chapterIndexAt, nextChapterTarget, previousChapterTarget, resolveChapters } from '../player/chapters'
 import type { PlayerStatus } from '../player/playerTypes'
 import { usePlayer } from '../player/PlayerProvider'
@@ -379,6 +380,8 @@ export default function PlayerPage() {
             </span>
             {sleepMinutes === null ? 'Sleep' : `Sleep ${sleepMinutes}m`}
           </button>
+
+          <CastButton />
         </div>
 
         {sleepPickerOpen && (

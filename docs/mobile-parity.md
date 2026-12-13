@@ -78,7 +78,7 @@ Every row carries one of exactly three dispositions: `implemented`,
 | Cast handoff (single audio track) | implemented, device-unverified | t900 Task 3 (`castHandoff.ts`, `CastManager.kt`/`CastPlayer.kt`/`CastTimeline.kt`); WI-3940 t2500 added the native `plugins/CastPlugin.kt` (`@CapacitorPlugin(name = "Cast")`, registered in `MainActivity.kt`) -- before it every Cast bridge call rejected on device. `load` opens the system device picker when no Cast session exists. On-device proof: WI-3940 t9100 |
 | Multi-track cast sessions | implemented, device-unverified | WI-3940 t2500 (FND-00467): ordered `tracks` queue (`buildCastSource`), whole-book <-> queue-item mapping in `CastTimeline.kt`, disconnect resumes native at the last whole-book position (`CastPositionTracker`). On-device proof: WI-3940 t9100 |
 | Casting offline-downloaded items | not supported (by design) | The receiver cannot read on-device files; `usePlayer().canCast()` is false for offline playback so a Cast control is hidden, not failing |
-| Cast button in the player UI | missing | No UI calls `connectCast`/`disconnectCast` yet; a PlayerPage control gated on `canCast()` is follow-up work |
+| Cast button in the player UI | implemented, device-unverified | WI-3940 t2550: `player/CastButton.tsx` on the PlayerPage speed/sleep row calls `connectCast()` (opens the device picker) and, while casting, `disconnectCast()`. Shown only when `Cast.isAvailable()` (`player/useCastAvailable.ts`; false on web, where the plugin is unregistered) AND `usePlayer().canCast()` (streamed session; false for offline downloads). Not on the mini-player banner. On-device proof: WI-3940 t9100 |
 
 ## Home screen
 
