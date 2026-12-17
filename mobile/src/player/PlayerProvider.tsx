@@ -7,6 +7,7 @@ import { useDownloads } from '../downloads/DownloadProvider'
 import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudioPlayerPlugin'
 import CastNative from '../native/castPlugin'
 import { autoPlayAction, buildAutoBrowseShelves } from './autoBrowse'
+import { AutoShelvesRefresher, createAutoShelvesRefresher } from './autoShelvesRefresh'
 import { buildCastSource, createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
 import type { CastProgressEvent } from '../native/castPlugin'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
@@ -294,7 +295,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         void offlineReplayer?.run()
       } else {
         // flush() never rejects by contract; the catch is belt-and-braces for a future sync impl.
-        void progressSyncRef.current?.flush().catch(() => undefined)
+        void progressSyncRef.current
+          ?.flush()
+          .catch(() => undefined)
+          .then(() => shelvesRefresherRef.current?.schedule())
       }
     })
     return () => {
@@ -350,18 +354,29 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [nativePlayer])
 
-  // Android Auto's Continue Listening / Libraries sections, pushed once per signed-in client.
-  // Best-effort: Auto's Downloads section is served natively and needs none of this.
+  // Android Auto's Continue Listening / Libraries sections (FND-04017). Pushed on sign-in (this
+  // effect re-runs when the client or auth state changes), then re-pushed, debounced, whenever the
+  // server's view of the listener's progress changes: a closed session (`teardownNative`), a pause or
+  // end of playback, and a background progress flush. Best-effort: Auto's Downloads section is served
+  // natively and needs none of this.
+  const shelvesRefresherRef = useRef<AutoShelvesRefresher | null>(null)
   useEffect(() => {
     if (!nativePlayer || !authenticated) return
-    let cancelled = false
-    buildAutoBrowseShelves(client)
-      .then((shelves) => (cancelled ? undefined : AbsAudioPlayerNative.setBrowseShelves(shelves)))
-      .catch(() => undefined)
+    const refresher = createAutoShelvesRefresher({
+      build: () => buildAutoBrowseShelves(client),
+      push: (shelves) => AbsAudioPlayerNative.setBrowseShelves(shelves)
+    })
+    shelvesRefresherRef.current = refresher
+    void refresher.pushNow()
     return () => {
-      cancelled = true
+      refresher.cancel()
+      if (shelvesRefresherRef.current === refresher) shelvesRefresherRef.current = null
     }
   }, [nativePlayer, authenticated, client])
+  // Playback paused or finished: the last progress sync (or the next one) moves Continue Listening.
+  useEffect(() => {
+    if (state.status === 'paused' || state.status === 'ended') shelvesRefresherRef.current?.schedule()
+  }, [state.status])
 
   async function closeNative(): Promise<void> {
     // Supersede any in-flight play() so it releases its own session instead of installing it
@@ -393,9 +408,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       // Service not bound / already stopped -- nothing to release.
     }
     if (sync) {
-      const closing = sync.close().catch(() => {
-        // Best-effort: the server may already have closed it, or be unreachable.
-      })
+      const closing = sync
+        .close()
+        .catch(() => {
+          // Best-effort: the server may already have closed it, or be unreachable.
+        })
+        // The closed session carries the final progress: refresh Auto's Continue Listening from it.
+        .finally(() => shelvesRefresherRef.current?.schedule())
       if (waitForClose) await Promise.race([closing, new Promise<void>((resolve) => setTimeout(resolve, CLOSE_SESSION_WAIT_MS))])
     }
     itemIdRef.current = null

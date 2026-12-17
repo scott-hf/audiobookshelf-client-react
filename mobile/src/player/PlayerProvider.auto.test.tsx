@@ -1,9 +1,16 @@
-import { render, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
+import { useEffect, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { AbsClient } from '../api/absClient'
 import { AuthContext, type AuthContextValue } from '../auth/AuthProvider'
 import type { AutoPlayRequest } from './autoBrowse'
-import { PlayerProvider } from './PlayerProvider'
+import { PlayerProvider, usePlayer } from './PlayerProvider'
+
+// Real timers throughout: the production debounce is shortened so a re-push is observable quickly.
+vi.mock('./autoShelvesRefresh', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./autoShelvesRefresh')>()
+  return { ...original, createAutoShelvesRefresher: (options: Parameters<typeof original.createAutoShelvesRefresher>[0]) => original.createAutoShelvesRefresher({ ...options, debounceMs: 30 }) }
+})
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true },
@@ -41,19 +48,20 @@ vi.mock('../downloads/DownloadProvider', () => ({
   useDownloads: () => ({ queue: [], localItems: [], pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), download: vi.fn(), isLocal: () => false })
 }))
 
-function renderProvider(client: AbsClient) {
-  const authValue: AuthContextValue = {
-    state: { status: 'authenticated', serverUrl: 'https://books.test' },
+function authValueFor(client: AbsClient, status: 'authenticated' | 'unknown' = 'authenticated'): AuthContextValue {
+  return {
+    state: { status, serverUrl: 'https://books.test' },
     client,
     acquisitionClient: null,
     login: vi.fn(),
     logout: vi.fn()
   }
+}
+
+function renderProvider(client: AbsClient, children: ReactNode = <span>child</span>) {
   return render(
-    <AuthContext.Provider value={authValue}>
-      <PlayerProvider>
-        <span>child</span>
-      </PlayerProvider>
+    <AuthContext.Provider value={authValueFor(client)}>
+      <PlayerProvider>{children}</PlayerProvider>
     </AuthContext.Provider>
   )
 }
@@ -102,5 +110,55 @@ describe('PlayerProvider Android Auto wiring', () => {
       continueListening: [{ id: 'b1', title: 'First' }],
       libraries: [{ id: 'lib1', title: 'Audiobooks', books: [{ id: 'b1', title: 'First', author: 'A. Author' }] }]
     })
+  })
+
+  it('pushes the shelves when the user signs in after the provider mounted', async () => {
+    nativePlugin.setBrowseShelves.mockClear()
+    const client = baseClient()
+    const view = render(
+      <AuthContext.Provider value={authValueFor(client, 'unknown')}>
+        <PlayerProvider>
+          <span>child</span>
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(nativePlugin.setBrowseShelves).not.toHaveBeenCalled()
+
+    view.rerender(
+      <AuthContext.Provider value={authValueFor(client)}>
+        <PlayerProvider>
+          <span>child</span>
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await waitFor(() => expect(nativePlugin.setBrowseShelves).toHaveBeenCalledTimes(1))
+  })
+
+  it('re-pushes the shelves after a playback session is closed', async () => {
+    nativePlugin.setBrowseShelves.mockClear()
+    const client = baseClient()
+    let api: ReturnType<typeof usePlayer> | null = null
+    function Grab() {
+      const player = usePlayer()
+      useEffect(() => {
+        api = player
+      })
+      return null
+    }
+    renderProvider(client, <Grab />)
+    await waitFor(() => expect(nativePlugin.setBrowseShelves).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      await api!.play('b1')
+    })
+    expect(nativePlugin.setBrowseShelves).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await api!.close()
+    })
+
+    expect(client.closeSession).toHaveBeenCalled()
+    await waitFor(() => expect(nativePlugin.setBrowseShelves).toHaveBeenCalledTimes(2))
+    expect(client.getLibraries).toHaveBeenCalledTimes(2)
   })
 })
