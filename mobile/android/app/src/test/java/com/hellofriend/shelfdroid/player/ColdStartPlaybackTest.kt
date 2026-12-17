@@ -63,11 +63,38 @@ class ColdStartPlaybackTest {
 
     @Test
     fun laterTapReplacesTheStoredRequest() {
+        val requests = PendingPlaybackRequests()
+        requests.store("book:a")
+        requests.store("book:b")
+        assertEquals("book:b", requests.take())
+        assertNull(requests.take())
+    }
+
+    @Test
+    fun laterDownloadedTapCancelsTheStoredStreamedRequest() {
         val cold = coldStart()
         cold.handle(tree, BrowseTree.bookMediaId("st1"))
-        cold.handle(tree, BrowseTree.bookMediaId("st1"))
-        assertEquals("book:st1", pending.take())
-        assertNull(pending.take())
+        cold.handle(tree, BrowseTree.bookMediaId("dl1"))
+
+        val replayed = mutableListOf<String>()
+        cold.replay { replayed += it }
+
+        assertEquals("offline:dl1", started.single().id)
+        assertTrue(replayed.isEmpty())
+    }
+
+    @Test
+    fun staleStoredRequestIsNotReplayed() {
+        var now = 1_000L
+        val requests = PendingPlaybackRequests(maxAgeMs = 60_000L, clock = { now })
+        requests.store("book:st1")
+        now += 60_000L
+        assertEquals("book:st1", requests.take())
+
+        requests.store("book:st1")
+        now += 60_001L
+        assertNull(requests.take())
+        assertNull(requests.take())
     }
 
     @Test

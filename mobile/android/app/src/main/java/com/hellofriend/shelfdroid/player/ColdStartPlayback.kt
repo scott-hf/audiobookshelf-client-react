@@ -53,18 +53,39 @@ object OfflineSessionFactory {
         if (path.startsWith("content://") || path.startsWith("file://")) path else "file://$path"
 }
 
-/** Holds the latest unplayed Auto request (a tap supersedes an earlier one) until a listener exists. */
-class PendingPlaybackRequests {
+/** Holds the latest unplayed Auto request (a tap supersedes an earlier one) until a listener exists.
+ * A request older than [maxAgeMs] is dropped: the service process can outlive the Auto drive by
+ * hours, and opening the app then must not start a book tapped long ago. */
+class PendingPlaybackRequests(
+    private val maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
     private var mediaId: String? = null
+    private var storedAtMs = 0L
 
     @Synchronized
     fun store(id: String) {
         mediaId = id
+        storedAtMs = clock()
     }
 
-    /** Returns and clears the stored id, so a request is replayed at most once. */
+    /** Drops the stored id (a later tap started playback natively, so the older one is superseded). */
     @Synchronized
-    fun take(): String? = mediaId.also { mediaId = null }
+    fun clear() {
+        mediaId = null
+    }
+
+    /** Returns and clears the stored id, so a request is replayed at most once; null when stale. */
+    @Synchronized
+    fun take(): String? {
+        val id = mediaId ?: return null
+        mediaId = null
+        return id.takeIf { clock() - storedAtMs <= maxAgeMs }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_AGE_MS = 5 * 60_000L
+    }
 }
 
 class ColdStartPlayback(
@@ -82,6 +103,8 @@ class ColdStartPlayback(
         val bookId = BrowseTree.bookIdFromMediaId(item.mediaId) ?: return false
         val session = localItem(bookId)?.let { OfflineSessionFactory.fromLocalItem(it, resumeSeconds(bookId)) }
         if (session != null) {
+            // This tap supersedes an earlier streamed one, which must not be replayed over it later.
+            pending.clear()
             startNative(session)
         } else {
             pending.store(item.mediaId)
