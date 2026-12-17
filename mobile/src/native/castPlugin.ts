@@ -35,6 +35,14 @@ export interface CastDisconnectedEvent {
   currentTime: number
 }
 
+/** Emitted every 10 s while casting and on every pause/stop (FND-04015): the receiver's WHOLE-BOOK
+ * position, so listening on the receiver reaches the server before the Cast session ends. */
+export interface CastProgressEvent {
+  currentTime: number
+  playing: boolean
+  rate: number
+}
+
 /**
  * Typed contract for the Capacitor bridge to the native (Kotlin) Chromecast integration,
  * implemented by `plugins/CastPlugin.kt` (`@CapacitorPlugin(name = "Cast")`, registered in
@@ -48,7 +56,14 @@ export interface CastPlugin {
   load(options: CastLoadOptions): Promise<void>
   /** Ends the Cast session; a `disconnected` event follows. */
   stop(): Promise<void>
+  /** Receiver transport (FND-04015): act on the Cast receiver while casting. `seek` takes
+   * WHOLE-BOOK seconds. Each emits a `castProgress` event once the receiver has acted. */
+  play(): Promise<void>
+  pause(): Promise<void>
+  seek(options: { seconds: number }): Promise<void>
+  setRate(options: { rate: number }): Promise<void>
   addListener(event: 'disconnected', listener: (event: CastDisconnectedEvent) => void): Promise<PluginListenerHandle>
+  addListener(event: 'castProgress', listener: (event: CastProgressEvent) => void): Promise<PluginListenerHandle>
 }
 
 /** No web implementation is registered -- there is no Cast receiver outside the Android app,

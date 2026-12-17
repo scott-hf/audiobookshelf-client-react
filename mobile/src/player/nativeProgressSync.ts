@@ -4,6 +4,9 @@ import type { PlayerSnapshot } from './playerTypes'
 // Matches HtmlAudioPlayer's SYNC_INTERVAL_MS -- kept as a separate constant rather than a shared
 // import since the two players don't share an interface (see Task 1's flagged divergence note).
 const SYNC_INTERVAL_MS = 15_000
+/** Most listening time one cast report may claim (a 10 s cadence plus slack); a bigger position
+ * jump is a seek on the receiver, not listening. */
+const CAST_MAX_LISTENED_S = 30
 
 export interface NativeProgressSync {
   /** Called on every native `playerState` snapshot (see PlayerProvider's subscribe wiring).
@@ -19,6 +22,10 @@ export interface NativeProgressSync {
    * paths where a server hiccup must not become an unhandled rejection). A failed report is dropped;
    * the next sync carries the then-current position. */
   flush(): Promise<void>
+  /** Reports the Cast receiver's whole-book position while casting (FND-04015): native playback is
+   * paused then, so neither the native syncer nor the snapshot-driven timer would ever send it.
+   * Counts the position advance since the previous cast report as time listened. NEVER rejects. */
+  reportCastProgress(currentTime: number): Promise<void>
   /** Explicit stop / item replacement: stop syncing and report final progress. (App-background no
    * longer closes -- audio keeps playing -- it `flush()`es instead.) */
   close(): Promise<void>
@@ -100,6 +107,15 @@ export function createNativeProgressSync(api: AbsClient, sessionId: string, opti
       await syncNow()
     },
 
+    async reportCastProgress(currentTime: number): Promise<void> {
+      if (closed) return
+      // The cast position is the new "last known" one; a forward jump (seek) is not listening time,
+      // so it only counts up to the report interval.
+      lastKnownTime = currentTime
+      if (currentTime - lastSyncedAt > CAST_MAX_LISTENED_S) lastSyncedAt = currentTime - CAST_MAX_LISTENED_S
+      await syncNow()
+    },
+
     async close(): Promise<void> {
       closed = true
       stopTimer()
@@ -114,6 +130,8 @@ export function createNativeProgressSync(api: AbsClient, sessionId: string, opti
  * time, and counting it here as well would double it. */
 function createDelegatedProgressSync(api: AbsClient, sessionId: string): NativeProgressSync {
   let lastKnownTime = 0
+  let castLastSynced: number | null = null
+  let castClosed = false
   return {
     observe(snapshot: PlayerSnapshot): void {
       if (snapshot.status !== 'idle') lastKnownTime = snapshot.currentTime
@@ -121,7 +139,21 @@ function createDelegatedProgressSync(api: AbsClient, sessionId: string): NativeP
     async flush(): Promise<void> {
       // Native syncs on its own while backgrounded; nothing for a soon-frozen WebView to do.
     },
+    async reportCastProgress(currentTime: number): Promise<void> {
+      // Native's syncer is idle while the receiver plays, so JS sends these (and only these).
+      if (castClosed) return
+      const from = castLastSynced ?? currentTime
+      const timeListened = Math.min(Math.max(0, currentTime - from), CAST_MAX_LISTENED_S)
+      castLastSynced = currentTime
+      lastKnownTime = currentTime
+      try {
+        await api.syncSession(sessionId, { currentTime, timeListened })
+      } catch {
+        // Best-effort, like every periodic sync; the next report carries the then-current position.
+      }
+    },
     async close(): Promise<void> {
+      castClosed = true
       await api.closeSession(sessionId, { currentTime: lastKnownTime, timeListened: 0 })
     }
   }

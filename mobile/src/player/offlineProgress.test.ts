@@ -711,6 +711,7 @@ describe('createOfflineProgressSync', () => {
     const calls: string[] = []
     const wrapped: NativeProgressSync = {
       observe: vi.fn(() => void calls.push('observe')),
+      reportCastProgress: vi.fn().mockResolvedValue(undefined),
       flush: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(async () => void calls.push('close'))
     }
@@ -732,6 +733,7 @@ describe('createOfflineProgressSync', () => {
     let storageRef: OfflineProgressStorage | null = null
     const wrapped: NativeProgressSync = {
       observe: vi.fn(),
+      reportCastProgress: vi.fn().mockResolvedValue(undefined),
       flush: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(async () => {
         recordWhenWrappedClosed = storageRef?.read('b1') ?? null
@@ -748,7 +750,7 @@ describe('createOfflineProgressSync', () => {
   })
 
   it('close() never rejects when the wrapped sync rejects, and still flushes locally', async () => {
-    const wrapped: NativeProgressSync = { observe: vi.fn(), flush: vi.fn(), close: vi.fn().mockRejectedValue(new Error('server gone')) }
+    const wrapped: NativeProgressSync = { observe: vi.fn(), reportCastProgress: vi.fn(), flush: vi.fn(), close: vi.fn().mockRejectedValue(new Error('server gone')) }
     const { sync, storage } = setup(wrapped)
     sync.observe(snapshot({ currentTime: 42 }))
 
@@ -758,7 +760,7 @@ describe('createOfflineProgressSync', () => {
   })
 
   it('flush() writes the latest position now, bypassing the throttle, without closing anything', async () => {
-    const wrapped: NativeProgressSync = { observe: vi.fn(), flush: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
+    const wrapped: NativeProgressSync = { observe: vi.fn(), reportCastProgress: vi.fn(), flush: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
     const { sync, storage, write, advance } = setup(wrapped)
     sync.observe(snapshot({ currentTime: 10 })) // first snapshot: written
     advance(1_000) // well inside the 5 s throttle window
@@ -782,7 +784,7 @@ describe('createOfflineProgressSync', () => {
   })
 
   it('flush() never rejects when the wrapped sync rejects, and still writes locally', async () => {
-    const wrapped: NativeProgressSync = { observe: vi.fn(), flush: vi.fn().mockRejectedValue(new Error('server gone')), close: vi.fn() }
+    const wrapped: NativeProgressSync = { observe: vi.fn(), reportCastProgress: vi.fn(), flush: vi.fn().mockRejectedValue(new Error('server gone')), close: vi.fn() }
     const { sync, storage } = setup(wrapped)
     sync.observe(snapshot({ currentTime: 42 }))
 
@@ -821,7 +823,7 @@ describe('createOfflineProgressSync', () => {
     const broken = createLocalStorageOfflineProgress(() => {
       throw new Error('no storage')
     })
-    const wrapped: NativeProgressSync = { observe: vi.fn(), flush: vi.fn(), close: vi.fn().mockResolvedValue(undefined) }
+    const wrapped: NativeProgressSync = { observe: vi.fn(), reportCastProgress: vi.fn(), flush: vi.fn(), close: vi.fn().mockResolvedValue(undefined) }
     const sync = createOfflineProgressSync('b1', wrapped, { storage: broken })
 
     expect(() => sync.observe(snapshot({ currentTime: 3 }))).not.toThrow()

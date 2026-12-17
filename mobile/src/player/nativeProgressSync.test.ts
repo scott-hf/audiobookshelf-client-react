@@ -149,4 +149,32 @@ describe('native progress sync', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(api.syncSession).not.toHaveBeenCalled()
   })
+
+  it('reportCastProgress (JS-owned sync) reports the receiver position and the advance as time listened', async () => {
+    const sync = createNativeProgressSync(api, 's1')
+    await sync.reportCastProgress(100)
+    expect(api.syncSession).toHaveBeenLastCalledWith('s1', { currentTime: 100, timeListened: 30 })
+    await sync.reportCastProgress(110)
+    expect(api.syncSession).toHaveBeenLastCalledWith('s1', { currentTime: 110, timeListened: 10 })
+    // A pause on the receiver reports the same position: nothing new listened, nothing sent.
+    await sync.reportCastProgress(110)
+    expect(api.syncSession).toHaveBeenCalledTimes(2)
+    await sync.close()
+    await sync.reportCastProgress(120)
+    expect(api.syncSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('reportCastProgress (delegated to native) syncs from JS, caps a seek jump, and never rejects', async () => {
+    const sync = createNativeProgressSync(api, 's1', { delegatedToNative: true })
+    await sync.reportCastProgress(500)
+    expect(api.syncSession).toHaveBeenLastCalledWith('s1', { currentTime: 500, timeListened: 0 })
+    await sync.reportCastProgress(510)
+    expect(api.syncSession).toHaveBeenLastCalledWith('s1', { currentTime: 510, timeListened: 10 })
+    await sync.reportCastProgress(2000)
+    expect(api.syncSession).toHaveBeenLastCalledWith('s1', { currentTime: 2000, timeListened: 30 })
+    ;(api.syncSession as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('offline'))
+    await expect(sync.reportCastProgress(2010)).resolves.toBeUndefined()
+    await sync.close()
+    expect(api.closeSession).toHaveBeenCalledWith('s1', { currentTime: 2010, timeListened: 0 })
+  })
 })

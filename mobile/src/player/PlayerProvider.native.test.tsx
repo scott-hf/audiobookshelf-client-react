@@ -31,11 +31,19 @@ const nativePlugin = vi.hoisted(() => ({
 }))
 
 vi.mock('../native/absAudioPlayerPlugin', () => ({ default: nativePlugin }))
+const castHandlers = vi.hoisted(() => ({} as Record<string, (event: unknown) => void>))
 vi.mock('../native/castPlugin', () => ({
   default: {
-    addListener: vi.fn().mockResolvedValue({ remove: () => Promise.resolve() }),
+    addListener: vi.fn(async (event: string, listener: (event: unknown) => void) => {
+      castHandlers[event] = listener
+      return { remove: () => Promise.resolve() }
+    }),
     load: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
+    play: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn().mockResolvedValue(undefined),
+    seek: vi.fn().mockResolvedValue(undefined),
+    setRate: vi.fn().mockResolvedValue(undefined),
     isConnected: vi.fn().mockResolvedValue({ connected: false })
   }
 }))
@@ -286,5 +294,71 @@ describe('PlayerProvider native path', () => {
       { contentUrl: 'https://books.test/api/items/b2/file/f2', duration: 180, offset: 240, contentType: 'audio/mpeg' }
     ])
     expect(api!.isCasting()).toBe(true)
+  })
+
+  it('while casting: transport goes to the receiver and castProgress syncs the server (FND-04015)', async () => {
+    const cast = CastNative as unknown as Record<'play' | 'pause' | 'seek' | 'setRate', ReturnType<typeof vi.fn>>
+    nativePlugin.getState.mockResolvedValue({ status: 'playing', itemId: 's-cast', currentTime: 300, duration: 600, error: null, rate: 1, playWhenReady: true })
+    const syncSession = vi.fn().mockResolvedValue(undefined)
+    const client = {
+      startSession: vi.fn().mockResolvedValue({
+        id: 's-cast',
+        libraryItemId: 'b3',
+        displayTitle: 'Cast Book',
+        currentTime: 0,
+        audioTracks: [{ index: 0, contentUrl: '/api/items/b3/file/f1', duration: 600 }]
+      }),
+      closeSession: vi.fn().mockResolvedValue(undefined),
+      syncSession,
+      getAccessToken: () => 'token',
+      getServerUrl: () => 'https://books.test'
+    } as unknown as AbsClient
+    const authValue: AuthContextValue = {
+      state: { status: 'authenticated', serverUrl: 'https://books.test' },
+      client,
+      acquisitionClient: null,
+      login: vi.fn(),
+      logout: vi.fn()
+    }
+
+    let api: ReturnType<typeof usePlayer> | null = null
+    function Capture() {
+      api = usePlayer()
+      return <span data-testid="captured-cast-transport">captured</span>
+    }
+    render(
+      <AuthContext.Provider value={authValue}>
+        <PlayerProvider>
+          <Capture />
+        </PlayerProvider>
+      </AuthContext.Provider>
+    )
+    await screen.findByTestId('captured-cast-transport')
+    await act(async () => {
+      await api!.play('b3')
+    })
+    await act(async () => {
+      await api!.connectCast()
+    })
+    nativePlugin.pause.mockClear()
+    nativePlugin.seek.mockClear()
+
+    await act(async () => {
+      api!.pause()
+      await api!.resume()
+      api!.seek(450)
+      api!.setRate(1.5)
+    })
+    expect(cast.pause).toHaveBeenCalledTimes(1)
+    expect(cast.play).toHaveBeenCalledTimes(1)
+    expect(cast.seek).toHaveBeenCalledWith({ seconds: 450 })
+    expect(cast.setRate).toHaveBeenCalledWith({ rate: 1.5 })
+    expect(nativePlugin.pause).not.toHaveBeenCalled()
+    expect(nativePlugin.seek).not.toHaveBeenCalled()
+
+    await act(async () => {
+      castHandlers.castProgress({ currentTime: 460, playing: true, rate: 1.5 })
+    })
+    expect(syncSession).toHaveBeenCalledWith('s-cast', expect.objectContaining({ currentTime: 460 }))
   })
 })

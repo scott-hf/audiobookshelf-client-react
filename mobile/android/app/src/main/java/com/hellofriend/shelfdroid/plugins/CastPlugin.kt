@@ -44,11 +44,24 @@ class CastPlugin : Plugin() {
     private var pendingCall: PluginCall? = null
     private var pendingDescriptor: CastMediaDescriptor? = null
     private var casting = false
+    private var playingIntent = true
+    private var castRate = 1f
+    private val progressPacer = CastProgressPacer()
+
+    /** `castProgress` (FND-04015): the receiver's whole-book position, so JS can sync it to the server. */
+    private fun emitProgress() {
+        val ms = manager?.lastGlobalPositionMs() ?: return
+        notifyListeners(
+            "castProgress",
+            JSObject().put("currentTime", ms / 1000.0).put("playing", playingIntent).put("rate", castRate.toDouble())
+        )
+    }
 
     private val sampleTick = object : Runnable {
         override fun run() {
             if (!casting) return
             manager?.samplePosition()
+            if (progressPacer.shouldEmit(android.os.SystemClock.elapsedRealtime())) emitProgress()
             main.postDelayed(this, POSITION_SAMPLE_MS)
         }
     }
@@ -73,6 +86,10 @@ class CastPlugin : Plugin() {
             if (!casting) return
             val m = manager
             val lastSeconds = (m?.lastGlobalPositionMs() ?: 0L) / 1000.0
+            if (progressPacer.shouldEmit(android.os.SystemClock.elapsedRealtime(), force = true)) {
+                playingIntent = false
+                emitProgress()
+            }
             casting = false
             main.removeCallbacks(sampleTick)
             m?.clearLoaded()
@@ -120,6 +137,40 @@ class CastPlugin : Plugin() {
         }
     }
 
+    /** Receiver transport while casting (FND-04015). Rejects when no cast session is loaded. */
+    private fun transport(call: PluginCall, force: Boolean, action: CastManager.() -> Unit) {
+        onMain {
+            val m = manager
+            if (!casting || m == null) return@onMain call.reject("Not casting")
+            m.action()
+            m.samplePosition()
+            if (force) {
+                progressPacer.shouldEmit(android.os.SystemClock.elapsedRealtime(), force = true)
+                emitProgress()
+            }
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun play(call: PluginCall) = transport(call, false) { play(); playingIntent = true }
+
+    /** Pause also emits a progress event at once, so a pause never loses the last listened stretch. */
+    @PluginMethod
+    fun pause(call: PluginCall) = transport(call, true) { pause(); playingIntent = false }
+
+    @PluginMethod
+    fun seek(call: PluginCall) {
+        val ms = secondsToMs(call.getDouble("seconds") ?: return call.reject("Missing 'seconds'"))
+        transport(call, false) { seekTo(ms) }
+    }
+
+    @PluginMethod
+    fun setRate(call: PluginCall) {
+        val rate = call.getFloat("rate") ?: return call.reject("Missing 'rate'")
+        transport(call, false) { setRate(rate); castRate = rate }
+    }
+
     @PluginMethod
     fun stop(call: PluginCall) {
         onMain {
@@ -133,6 +184,9 @@ class CastPlugin : Plugin() {
         val m = manager() ?: throw IllegalStateException("Cast is not available on this device")
         m.loadMedia(descriptor)
         casting = true
+        playingIntent = true
+        castRate = descriptor.rate
+        progressPacer.start(android.os.SystemClock.elapsedRealtime())
         main.removeCallbacks(sampleTick)
         main.postDelayed(sampleTick, POSITION_SAMPLE_MS)
     }

@@ -483,6 +483,9 @@ export function createOfflineProgressSync(libraryItemId: string, wrapped: Native
       wrapped?.observe(snapshot)
     },
 
+    // Offline downloads are never cast; only the wrapped ABS session can have a cast report.
+    reportCastProgress: (currentTime: number): Promise<void> => wrapped?.reportCastProgress(currentTime) ?? Promise.resolve(),
+
     async flush(): Promise<void> {
       // Bypasses the write throttle on purpose: the app is leaving the foreground, so the
       // throttled 5 s cadence may not get another chance to run before Android freezes the WebView.

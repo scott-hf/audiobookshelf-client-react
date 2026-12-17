@@ -1,5 +1,5 @@
 import type { AbsAudioPlayerPlugin } from '../native/absAudioPlayerPlugin'
-import type { CastDisconnectedEvent, CastPlugin, CastTrack } from '../native/castPlugin'
+import type { CastDisconnectedEvent, CastPlugin, CastProgressEvent, CastTrack } from '../native/castPlugin'
 import { createTrackTimeline } from './trackTimeline'
 
 /** What `connectCast` needs to build a `CastLoadOptions` payload -- supplied by `PlayerProvider`
@@ -64,6 +64,11 @@ export interface CastHandoffController {
   /** Ends casting; the `disconnected` event then resumes native playback. No-op when not casting. */
   disconnectCast(): Promise<void>
   isCasting(): boolean
+  /** Receiver transport while casting (FND-04015); `seek` takes whole-book seconds. */
+  play(): Promise<void>
+  pause(): Promise<void>
+  seek(seconds: number): Promise<void>
+  setRate(rate: number): Promise<void>
   /** True when something castable is loaded (a streamed session, never an offline download). */
   canCast(): boolean
 }
@@ -82,9 +87,15 @@ export interface CastHandoffController {
 export function createCastHandoffController(
   native: AbsAudioPlayerPlugin,
   cast: CastPlugin,
-  getSource: () => CastSessionSource | null
+  getSource: () => CastSessionSource | null,
+  /** Receives the receiver's `castProgress` events (every 10 s and on pause/stop) while casting. */
+  onProgress?: (event: CastProgressEvent) => void
 ): CastHandoffController {
   let casting = false
+
+  void cast.addListener('castProgress', (event: CastProgressEvent) => {
+    if (casting) onProgress?.(event)
+  })
 
   void cast.addListener('disconnected', (event: CastDisconnectedEvent) => {
     // A disconnect with nothing handed off (e.g. a session another app owned) must not seek or
@@ -106,6 +117,11 @@ export function createCastHandoffController(
     canCast(): boolean {
       return getSource() !== null
     },
+
+    play: () => cast.play(),
+    pause: () => cast.pause(),
+    seek: (seconds: number) => cast.seek({ seconds }),
+    setRate: (rate: number) => cast.setRate({ rate }),
 
     async connectCast(): Promise<void> {
       const source = getSource()

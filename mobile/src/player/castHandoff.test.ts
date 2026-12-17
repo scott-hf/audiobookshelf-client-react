@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AbsAudioPlayerPlugin } from '../native/absAudioPlayerPlugin'
-import type { CastDisconnectedEvent, CastPlugin } from '../native/castPlugin'
+import type { CastDisconnectedEvent, CastPlugin, CastProgressEvent } from '../native/castPlugin'
 import type { PlayerSnapshot } from './playerTypes'
 import { buildCastSource, createCastHandoffController, type CastSessionSource } from './castHandoff'
 
@@ -34,20 +34,23 @@ function fakeNative(): AbsAudioPlayerPlugin {
  * `disconnected` event directly, without a real native runtime (same `emit` convention as
  * `nativeAudioPlayer.test.ts`'s fake). */
 function fakeCastPlugin() {
-  const listeners: Array<(event: CastDisconnectedEvent) => void> = []
-  const plugin: CastPlugin & { emit: (event: 'disconnected', payload: CastDisconnectedEvent) => void } = {
+  const listeners: Record<string, Array<(event: never) => void>> = {}
+  const plugin: CastPlugin & { emit: (event: 'disconnected' | 'castProgress', payload: CastDisconnectedEvent | CastProgressEvent) => void } = {
     isAvailable: vi.fn().mockResolvedValue({ available: true }),
     load: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
-    async addListener(event, listener) {
-      if (event === 'disconnected') listeners.push(listener)
+    play: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn().mockResolvedValue(undefined),
+    seek: vi.fn().mockResolvedValue(undefined),
+    setRate: vi.fn().mockResolvedValue(undefined),
+    async addListener(event: string, listener: (event: never) => void) {
+      ;(listeners[event] ??= []).push(listener)
       return { remove: async () => {} }
     },
-    emit(event, payload) {
-      if (event !== 'disconnected') return
-      for (const listener of listeners) listener(payload)
+    emit(event: string, payload: unknown) {
+      for (const listener of listeners[event] ?? []) listener(payload as never)
     }
-  }
+  } as unknown as CastPlugin & { emit: (event: 'disconnected' | 'castProgress', payload: CastDisconnectedEvent | CastProgressEvent) => void }
   return plugin
 }
 
@@ -195,5 +198,44 @@ describe('createCastHandoffController', () => {
     await controller.connectCast()
     await controller.disconnectCast()
     expect(cast.stop).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('cast transport and progress (FND-04015)', () => {
+  it('routes play/pause/seek/setRate to the Cast receiver, never the native player', async () => {
+    const native = fakeNative()
+    const cast = fakeCastPlugin()
+    const controller = createCastHandoffController(native, cast, () => sourceFixture)
+
+    await controller.play()
+    await controller.pause()
+    await controller.seek(90)
+    await controller.setRate(1.5)
+
+    expect(cast.play).toHaveBeenCalledTimes(1)
+    expect(cast.pause).toHaveBeenCalledTimes(1)
+    expect(cast.seek).toHaveBeenCalledWith({ seconds: 90 })
+    expect(cast.setRate).toHaveBeenCalledWith({ rate: 1.5 })
+    expect(native.pause).not.toHaveBeenCalled()
+    expect(native.seek).not.toHaveBeenCalled()
+  })
+
+  it('forwards castProgress events only while casting', async () => {
+    const native = fakeNative()
+    const cast = fakeCastPlugin()
+    const onProgress = vi.fn()
+    const controller = createCastHandoffController(native, cast, () => sourceFixture, onProgress)
+
+    cast.emit('castProgress', { currentTime: 5, playing: true, rate: 1 })
+    expect(onProgress).not.toHaveBeenCalled()
+
+    await controller.connectCast()
+    cast.emit('castProgress', { currentTime: 15, playing: true, rate: 1 })
+    expect(onProgress).toHaveBeenCalledWith({ currentTime: 15, playing: true, rate: 1 })
+
+    cast.emit('disconnected', { currentTime: 20 })
+    await settle()
+    cast.emit('castProgress', { currentTime: 25, playing: false, rate: 1 })
+    expect(onProgress).toHaveBeenCalledTimes(1)
   })
 })

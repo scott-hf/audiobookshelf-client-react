@@ -8,6 +8,7 @@ import AbsAudioPlayerNative, { type NativeStateResult } from '../native/absAudio
 import CastNative from '../native/castPlugin'
 import { autoPlayAction, buildAutoBrowseShelves } from './autoBrowse'
 import { buildCastSource, createCastHandoffController, CastHandoffController, CastSessionSource } from './castHandoff'
+import type { CastProgressEvent } from '../native/castPlugin'
 import { HtmlAudioPlayer } from './htmlAudioPlayer'
 import { createNativeAudioPlayer, type SleepTimerOptions } from './nativeAudioPlayer'
 import { createNativeProgressSync, NativeProgressSync } from './nativeProgressSync'
@@ -123,9 +124,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // `nativePlayer` wrapper) -- the handoff controller needs the same low-level
   // getState/pause/seek surface the bridge exposes, matching `castHandoff.ts`'s contract.
   const castHandoff = useMemo<CastHandoffController | null>(
-    () => (isNative ? createCastHandoffController(AbsAudioPlayerNative, CastNative, () => castSourceRef.current) : null),
+    () =>
+      isNative
+        ? createCastHandoffController(AbsAudioPlayerNative, CastNative, () => castSourceRef.current, (event) => castProgressRef.current(event))
+        : null,
     [isNative]
   )
+  // Latest `castProgress` handler (reads refs/setters), so the controller built once keeps working.
+  const castProgressRef = useRef<(event: CastProgressEvent) => void>(() => undefined)
 
   const [state, setState] = useState<PlayerState>(INITIAL_PLAYER_STATE)
   const [rate, setRateState] = useState(1)
@@ -587,6 +593,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }
 
   function pause(): void {
+    if (castHandoff?.isCasting()) {
+      const previous = stateRef.current.playWhenReady
+      setPlayWhenReady(false)
+      void runNativeCommand(castHandoff.pause(), 'Could not pause playback', () => setPlayWhenReady(previous))
+      return
+    }
     if (nativePlayer) {
       const previous = stateRef.current.playWhenReady
       setPlayWhenReady(false)
@@ -597,6 +609,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }
 
   async function resume(): Promise<void> {
+    if (castHandoff?.isCasting()) {
+      const previous = stateRef.current.playWhenReady
+      setPlayWhenReady(true)
+      await runNativeCommand(castHandoff.play(), 'Could not start playback', () => setPlayWhenReady(previous))
+      return
+    }
     if (nativePlayer) {
       // A failed player (e.g. the stream's baked-in bearer token expired, or the connection died
       // during a long pause) cannot be fixed by native play(): it would re-prepare the same media
@@ -619,6 +637,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }
 
   function seek(time: number): void {
+    if (castHandoff?.isCasting()) {
+      stateRef.current = { ...stateRef.current, currentTime: time }
+      setState((previous) => ({ ...previous, currentTime: time }))
+      void runNativeCommand(castHandoff.seek(time), 'Could not seek')
+      return
+    }
     if (nativePlayer) {
       // Optimistic position too: back-to-back jumps must build on each other, not on the last
       // native snapshot.
@@ -642,6 +666,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }
 
   function setRate(nextRate: number): void {
+    if (castHandoff?.isCasting()) {
+      void runNativeCommand(castHandoff.setRate(nextRate), 'Could not change playback speed')
+      setRateState(nextRate)
+      return
+    }
     if (nativePlayer) {
       void runNativeCommand(nativePlayer.setRate(nextRate), 'Could not change playback speed')
       setRateState(nextRate)
@@ -673,6 +702,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   async function disconnectCast(): Promise<void> {
     await runNativeCommand(castHandoff?.disconnectCast() ?? Promise.resolve(), 'Could not stop casting')
+  }
+
+  // FND-04015: while casting the native player is paused, so the receiver's position is the only
+  // live one: show it, and report it to the server (native's own syncer is idle).
+  castProgressRef.current = (event) => {
+    const next = { currentTime: event.currentTime, playWhenReady: event.playing, status: event.playing ? ('playing' as const) : ('paused' as const) }
+    stateRef.current = { ...stateRef.current, ...next }
+    setState((previous) => (previous.status === 'idle' ? previous : { ...previous, ...next }))
+    setRateState(event.rate)
+    void progressSyncRef.current?.reportCastProgress(event.currentTime)
   }
 
   function isCasting(): boolean {
