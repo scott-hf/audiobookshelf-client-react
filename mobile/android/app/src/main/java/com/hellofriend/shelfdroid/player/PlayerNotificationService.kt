@@ -99,6 +99,29 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
      * bridge, which owns ABS session-resolution + `load()`, exactly like any other play action. */
     @Volatile
     var playbackRequestListener: PlaybackRequestListener? = null
+        set(value) {
+            field = value
+            // A streamed book tapped on Auto before the bridge existed (FND-04018) is replayed now.
+            value?.let { coldStart.replay(it) }
+        }
+
+    /** Auto taps that arrive while [playbackRequestListener] is null (cold app process): a
+     * downloaded book plays natively, a streamed one waits here for the listener. */
+    private val coldStart by lazy {
+        val dbDir = java.io.File(applicationContext.filesDir, "shelfdroid_db")
+        ColdStartPlayback(
+            pending = PendingPlaybackRequests(),
+            localItem = { id -> DbManager(dbDir).localItems().firstOrNull { it.libraryItemId == id } },
+            // Only a recovered session of the same book carries a position worth resuming.
+            resumeSeconds = { id -> if (currentSession?.libraryItemId == id) lastSnapshot.currentTimeMs / 1000.0 else 0.0 },
+            startNative = { session ->
+                mainHandler.post {
+                    load(session, accessToken = "", serverUrl = "", syncProgress = false)
+                    play()
+                }
+            }
+        )
+    }
 
     /** Supplies the JS side's cached ABS shelves (merged after the offline catalog) and tells
      * connected browsers (Android Auto) to reload. */
@@ -114,11 +137,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     /** Called from [MediaSessionCallback.onPlayFromMediaId]. No-op (returns false) until
      * [playbackRequestListener] has been set. */
     fun preparePlaybackFromMediaId(mediaId: String): Boolean =
-        playbackPreparer()?.onPrepareFromMediaId(mediaId) ?: false
+        playbackPreparer()?.onPrepareFromMediaId(mediaId) ?: coldStart.handle(browseCatalog.tree(), mediaId)
 
     /** Called from [MediaSessionCallback.onPlayFromSearch] (Android Auto voice search). */
     fun preparePlaybackFromSearch(query: String): Boolean =
-        playbackPreparer()?.onPrepareFromSearch(query) ?: false
+        playbackPreparer()?.onPrepareFromSearch(query) ?: coldStart.handleSearch(browseCatalog.tree(), query)
 
     /** Allow-listed hosts (Android Auto, System UI, ...) browse the catalog; any other caller gets
      * an empty root (see [BrowseAccess]). Never null, so every caller can at least connect. */
